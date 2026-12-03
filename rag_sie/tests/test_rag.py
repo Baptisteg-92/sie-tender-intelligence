@@ -400,3 +400,13 @@ def test_service(moteur, monkeypatch):
     assert br["statut"] == "propose" and br["citations"][0]["verifiee"]
     assert c.get("/journal", headers=entetes).status_code == 403
     assert len(c.get("/journal", headers=admin).json()["envois"]) == 1
+
+
+def test_questions_csv_et_rapport_sans_extrait(tmp_path):
+    from rag_sie.diagnostic import charger_questions
+
+    f = tmp_path / "q.csv"
+    f.write_text("question;documents_attendus;type\nExemple : x;A;\ncontinuité SSI;2017_ehpad|2018_gymnase/memoire.docx;memoire\n",
+                 encoding="utf-8-sig")
+    jeu = charger_questions(f)
+    assert jeu == [{"question": "continuité SSI", "pertinents": ["2017_ehpad", "2018_gymnase/memoire.docx"], "types": ["memoire"]}]

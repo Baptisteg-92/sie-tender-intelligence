@@ -8,6 +8,7 @@
     python -m rag_sie evaluer jeu.json [-k 5]
     python -m rag_sie comparer sections.json --moteurs openai anthropic [--sortie comparaison]
     python -m rag_sie servir [--hote 0.0.0.0] [--port 8600]
+    python -m rag_sie diagnostic [--jeu questions_test.csv] [--sortie rapport_essai.txt]   (comptes et scores, aucun extrait)
 
 Réglages : variables SIE_RAG_* (voir rag_sie/config.py et README), ou fichier « CLÉ=valeur » désigné par
 --config ou par la variable SIE_RAG_CONFIG (sur le serveur : D:\\SIE\\rag\\configuration.env).
@@ -61,6 +62,10 @@ def main(argv: list[str] | None = None) -> int:
     cp.add_argument("--sortie", default="comparaison")
     cp.add_argument("--utilisateur")
     cp.add_argument("--groupes", help="groupes AD séparés par « ; »")
+    dg = sub.add_parser("diagnostic", help="rapport d'essai sans contenu d'archive")
+    dg.add_argument("--jeu")
+    dg.add_argument("-k", type=int, default=5)
+    dg.add_argument("--sortie", default="rapport_essai.txt")
     v = sub.add_parser("servir")
     v.add_argument("--hote", default="127.0.0.1")
     v.add_argument("--port", type=int, default=8600)
@@ -107,6 +112,15 @@ def main(argv: list[str] | None = None) -> int:
         res = comparer(charger_sections(args.sections), m.recherche, args.moteurs, u, m.journal, u.login)
         print(f"Résultats dans {ecrire(res, args.sortie)}")
         print(json.dumps(res["resume"], ensure_ascii=False, indent=2))
+        return 0
+    if args.cmd == "diagnostic":
+        from pathlib import Path
+
+        from .diagnostic import rapport
+        texte = rapport(m, args.jeu, args.k)
+        Path(args.sortie).write_text(texte, encoding="utf-8")
+        print(texte)
+        print(f"\nRapport enregistré dans {Path(args.sortie).resolve()}")
         return 0
     if args.cmd == "servir":
         import uvicorn
