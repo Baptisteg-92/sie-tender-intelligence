@@ -46,3 +46,23 @@ def test_criteres_sur_plusieurs_lignes():
 def test_annexes_au_rc_ne_sont_pas_le_rc():
     assert type_de_piece("Annexe 2 au RC Signature electronique.pdf") == TypePiece.ANNEXE
     assert type_de_piece("DC1 note explicative.pdf") == TypePiece.ANNEXE
+
+
+def test_ancien_word_doc_lu_ou_signale(tmp_path):
+    import docx
+
+    from sie_tender.ingestion import _soffice, lire_fichier
+
+    d = docx.Document()
+    d.add_paragraph("Règlement de la consultation : visite obligatoire du site.")
+    d.save(tmp_path / "source.docx")
+    if not _soffice():
+        p = tmp_path / "RC.doc"
+        p.write_bytes(b"x")
+        assert "LibreOffice" in lire_fichier(p).remarque
+        return
+    import subprocess
+    subprocess.run([_soffice(), "--headless", "--convert-to", "doc", "--outdir", str(tmp_path), str(tmp_path / "source.docx")],
+                   capture_output=True, timeout=180)
+    piece = lire_fichier(tmp_path / "source.doc")
+    assert piece.lisible and "visite obligatoire" in piece.pages[0].texte
