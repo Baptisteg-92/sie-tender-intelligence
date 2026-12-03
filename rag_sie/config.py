@@ -66,7 +66,7 @@ class ConfigRAG:
     groupes_admin: list[str] = field(default_factory=list)
     droits: str = "auto"
     annees: tuple[int, int] | None = None
-    extensions: tuple[str, ...] = (".pdf", ".docx", ".txt", ".md", ".xlsx", ".xlsm")
+    extensions: tuple[str, ...] = (".pdf", ".docx", ".txt", ".md", ".xlsx", ".xlsm", ".doc", ".xls", ".rtf", ".odt")
 
     def __post_init__(self):
         self.donnees = Path(self.donnees)

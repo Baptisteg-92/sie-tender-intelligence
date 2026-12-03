@@ -2,7 +2,8 @@
 
 - PDF : Docling (titres, tableaux, OCR) s'il est installé, sinon pypdfium2 pour le texte natif et Tesseract
   (langue fra) pour les pages scannées. Voir pdf.py.
-- Word (.docx) : paragraphes avec leurs styles de titre.
+- Word (.docx) : paragraphes avec leurs styles de titre. Anciens .doc / .xls / .rtf / .odt : convertis
+  en local par LibreOffice s'il est installé.
 - Excel : une « page » par feuille, une ligne par rangée.
 - Texte / Markdown : tel quel.
 
@@ -48,6 +49,37 @@ def _xlsx(chemin: Path) -> Lu:
     return lu
 
 
+# Anciens formats Office (.doc, .xls, .rtf, .odt) : convertis en local par LibreOffice (gratuit) s'il est installé.
+_ANCIENS = {".doc": "docx", ".rtf": "docx", ".odt": "docx", ".xls": "xlsx", ".ods": "xlsx"}
+
+
+def _soffice() -> str | None:
+    for nom in ("soffice", "libreoffice"):
+        if shutil.which(nom):
+            return shutil.which(nom)
+    for p in (r"C:\Program Files\LibreOffice\program\soffice.exe", r"C:\Program Files (x86)\LibreOffice\program\soffice.exe"):
+        if Path(p).exists():
+            return p
+    return None
+
+
+def convertir_ancien_format(chemin: Path, dossier: Path) -> Path | None:
+    """Convertit un .doc/.xls/.rtf/.odt en .docx/.xlsx dans `dossier`. None si LibreOffice est absent ou échoue."""
+    import subprocess
+
+    exe = _soffice()
+    if not exe:
+        return None
+    cible = _ANCIENS[chemin.suffix.lower()]
+    try:
+        subprocess.run([exe, "--headless", "--convert-to", cible, "--outdir", str(dossier), str(chemin)],
+                       capture_output=True, timeout=180, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    sortie = dossier / f"{chemin.stem}.{cible}"
+    return sortie if sortie.exists() else None
+
+
 def lire(chemin: Path) -> Lu:
     ext = chemin.suffix.lower()
     if ext == ".pdf":
@@ -58,4 +90,12 @@ def lire(chemin: Path) -> Lu:
         return _xlsx(chemin)
     if ext in (".txt", ".md"):
         return Lu([(1, nettoyer(chemin.read_text(encoding="utf-8", errors="replace")))])
+    if ext in _ANCIENS:
+        import tempfile
+
+        with tempfile.TemporaryDirectory(prefix="conv_") as d:
+            converti = convertir_ancien_format(chemin, Path(d))
+            if converti is None:
+                return Lu(remarque=f"ancien format {ext} : LibreOffice absent, fichier non lu")
+            return lire(converti)
     return Lu(remarque=f"format {ext or 'inconnu'} non lu")
