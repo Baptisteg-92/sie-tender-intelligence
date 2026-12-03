@@ -11,7 +11,7 @@ from pathlib import Path
 from .models import Page, Piece, TypePiece
 from .texte import nettoyer, normaliser
 
-EXTENSIONS_TEXTE = {".pdf", ".docx", ".txt", ".md", ".xlsx", ".xlsm"}
+EXTENSIONS_TEXTE = {".pdf", ".docx", ".txt", ".md", ".xlsx", ".xlsm", ".doc", ".xls", ".rtf", ".odt", ".ods"}
 EXTENSIONS_PLANS = {".dwg", ".dxf", ".png", ".jpg", ".jpeg", ".tif", ".tiff"}
 
 # Mots repérés dans le nom de fichier puis, à défaut, dans la première page.
@@ -119,6 +119,37 @@ def _lire_xlsx(chemin: Path) -> list[Page]:
     return pages
 
 
+# Anciens formats Office (.doc, .xls, .rtf, .odt) : convertis en local par LibreOffice (gratuit) s'il est installé.
+_ANCIENS = {".doc": "docx", ".rtf": "docx", ".odt": "docx", ".xls": "xlsx", ".ods": "xlsx"}
+
+
+def _soffice() -> str | None:
+    for nom in ("soffice", "libreoffice"):
+        if shutil.which(nom):
+            return shutil.which(nom)
+    for p in (r"C:\Program Files\LibreOffice\program\soffice.exe", r"C:\Program Files (x86)\LibreOffice\program\soffice.exe"):
+        if Path(p).exists():
+            return p
+    return None
+
+
+def convertir_ancien_format(chemin: Path, dossier: Path) -> Path | None:
+    """Convertit un .doc/.xls/.rtf/.odt en .docx/.xlsx dans `dossier`. None si LibreOffice est absent ou échoue."""
+    import subprocess
+
+    exe = _soffice()
+    if not exe:
+        return None
+    cible = _ANCIENS[chemin.suffix.lower()]
+    try:
+        subprocess.run([exe, "--headless", "--convert-to", cible, "--outdir", str(dossier), str(chemin)],
+                       capture_output=True, timeout=180, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    sortie = dossier / f"{chemin.stem}.{cible}"
+    return sortie if sortie.exists() else None
+
+
 def lire_fichier(chemin: Path) -> Piece:
     ext = chemin.suffix.lower()
     piece = Piece(fichier=chemin.name)
@@ -137,6 +168,17 @@ def lire_fichier(chemin: Path) -> Piece:
             piece.pages = _lire_xlsx(chemin)
         elif ext in (".txt", ".md"):
             piece.pages = [Page(numero=1, texte=nettoyer(chemin.read_text(encoding="utf-8", errors="replace")))]
+        elif ext in _ANCIENS:
+            with tempfile.TemporaryDirectory(prefix="conv_") as d:
+                converti = convertir_ancien_format(chemin, Path(d))
+                if converti is None:
+                    piece.lisible = False
+                    piece.remarque = (f"Ancien format {ext} : installer LibreOffice (gratuit) pour qu'il soit lu, "
+                                      "ou l'ouvrir et l'enregistrer en .docx / .xlsx.")
+                elif converti.suffix == ".docx":
+                    piece.pages = _lire_docx(converti)
+                else:
+                    piece.pages = _lire_xlsx(converti)
         else:
             piece.lisible = False
             piece.remarque = f"Format {ext or 'inconnu'} non lu."
