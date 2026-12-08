@@ -48,8 +48,14 @@ class Meta:
     titre: str = ""
 
 
-def type_document(nom: str, debut: str) -> str:
+def type_document(nom: str, debut: str, chemin: str = "") -> str:
     n = normaliser(nom.replace("_", " ").replace("-", " "))
+    c = normaliser(chemin.replace("\\", "/"))
+    # Cadre de réponse technique rempli par SIE (dossier de réponse) = mémoire ; vierge dans le DCE = pièce du DCE.
+    if re.search(r"\bcrt\b|cadre de reponse", n):
+        return "memoire" if re.search(r"dossier de reponse|/offre/", c) else "dce"
+    if re.search(r"(?:^|/)\d*\s*dce/", c) and not re.search(r"memoire", n):
+        return "prix" if re.search(r"\bdpgf\b|\bbpu\b|\bdqe\b", n) else "dce"
     d = normaliser(debut[:1500])
     for texte in (n, d):
         if re.search(r"memoire|methodologi|note technique|offre technique|dossier technique", texte):
@@ -83,15 +89,21 @@ def metadonnees(racine: Path, chemin: Path, texte: str, motif_valides: str) -> M
     annee = fiche.get("annee")
     if not annee:
         a = re.search(r"(?<!\d)(19[89]\d|20[0-4]\d)(?!\d)", affaire)
-        annee = int(a.group(1)) if a else None
+        # Archives SIE : « 22 003 TJI NANTERRE » = affaire n°003 de 2022
+        b = None if a else re.match(r"\s*(\d{2})[\s_-]+\d{2,4}\b", affaire)
+        annee = int(a.group(1)) if a else (2000 + int(b.group(1)) if b else None)
     m.annee = int(annee) if annee else None
-    m.type_doc = type_document(chemin.name, texte)
+    m.type_doc = type_document(chemin.name, texte, "/" + "/".join(rel.parts))
     n = normaliser(texte[:30000])
     act = fiche.get("activite") or fiche.get("activites")
     m.activites = ([act] if isinstance(act, str) else list(act)) if act else _detecter(ACTIVITES, n, 3)
     nom = normaliser(affaire.replace("_", " "))
     m.type_ouvrage = fiche.get("type_ouvrage") or fiche.get("type") or (_detecter(TYPES_OUVRAGE, nom, 1) or _detecter(TYPES_OUVRAGE, n[:5000], 2) or [None])[0]
     m.resultat = fiche.get("resultat")
+    if not m.resultat and len(rel.parts) > 1:
+        # Un dossier « Rejet » (lettre de rejet de l'acheteur) dans l'affaire : offre non retenue.
+        if any(re.match(r"rejet|non retenu", normaliser(d.name)) for d in (racine / affaire).iterdir() if d.is_dir()):
+            m.resultat = "perdu"
     if m.type_doc == "memoire":
         if "valide" in fiche:
             m.valide = bool(fiche["valide"])
