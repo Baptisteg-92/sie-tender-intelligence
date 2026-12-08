@@ -67,7 +67,7 @@ def _texte_page(page) -> str:
 
 
 def _ocr(page) -> str | None:
-    if shutil.which("tesseract") is None:
+    if shutil.which("tesseract") is None or os.getenv("SIE_RAG_OCR", "1") == "0":  # SIE_RAG_OCR=0 : essai rapide sans OCR
         return None
     try:
         image = page.render(scale=300 / 72).to_pil()
