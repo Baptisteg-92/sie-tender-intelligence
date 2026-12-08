@@ -59,7 +59,7 @@ def type_document(nom: str, debut: str, chemin: str = "") -> str:
     # Fiches techniques de fabricants, courriers de rejet, accusés de dépôt : jamais des mémoires.
     if re.search(r"/ft/|/ft [^/]*/|fiches? (?:techniques?|produits?)|/rejet/", c) or re.search(r"^ft\b|fiches? techniques?", n):
         return "fiche_technique" if not re.search(r"/rejet/", c) else "autre"
-    if re.search(r"preuves? de depot|accuse de reception|^\S*\d{6,}\s+\d{12,}", n):
+    if re.search(r"preuves? de depot|accuse de reception|\b\d{14}\s+\d{6,}\b|^\S*\d{6,}\s+\d{12,}", n):
         return "autre"
     d = normaliser(debut[:1500])
     for texte in (n, d):
