@@ -22,7 +22,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-MOTIF_VALIDES_DEFAUT = r"valid|d[ée]finitif|final|rendu|envoy"
+MOTIF_VALIDES_DEFAUT = r"valid|d[ée]finitif|final|rendu|envoy|dossier de r[ée]ponse|/offre/"
 
 
 def _liste(v: str | None) -> list[str]:
