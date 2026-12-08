@@ -24,6 +24,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+[Console]::OutputEncoding = [Text.Encoding]::UTF8   # accents des sorties Python
 $code = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $PSCommandPath))   # dossier qui contient rag_sie\
 $racine = Join-Path $env:USERPROFILE "sie_rag_essai"
 $venv = Join-Path $racine ".venv"
