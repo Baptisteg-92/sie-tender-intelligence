@@ -40,7 +40,7 @@ TYPES_OUVRAGE = {
 class Meta:
     affaire: str
     annee: int | None = None
-    type_doc: str = "autre"          # memoire | dce | prix | attestation | reference | autre
+    type_doc: str = "autre"          # memoire | dce | prix | attestation | reference | fiche_technique | autre
     activites: list[str] = field(default_factory=list)
     type_ouvrage: str | None = None
     valide: bool | None = None       # mémoires seulement : validé / remis, ou brouillon
@@ -54,8 +54,13 @@ def type_document(nom: str, debut: str, chemin: str = "") -> str:
     # Cadre de réponse technique rempli par SIE (dossier de réponse) = mémoire ; vierge dans le DCE = pièce du DCE.
     if re.search(r"\bcrt\b|cadre de reponse", n):
         return "memoire" if re.search(r"dossier de reponse|/offre/", c) else "dce"
-    if re.search(r"(?:^|/)\d*\s*dce/", c) and not re.search(r"memoire", n):
+    if re.search(r"(?:^|/)\d*\s*dce/", c):  # y compris le cadre de mémoire vierge fourni par l'acheteur
         return "prix" if re.search(r"\bdpgf\b|\bbpu\b|\bdqe\b", n) else "dce"
+    # Fiches techniques de fabricants, courriers de rejet, accusés de dépôt : jamais des mémoires.
+    if re.search(r"/ft/|/ft [^/]*/|fiches? (?:techniques?|produits?)|/rejet/", c) or re.search(r"^ft\b|fiches? techniques?", n):
+        return "fiche_technique" if not re.search(r"/rejet/", c) else "autre"
+    if re.search(r"preuves? de depot|accuse de reception|^\S*\d{6,}\s+\d{12,}", n):
+        return "autre"
     d = normaliser(debut[:1500])
     for texte in (n, d):
         if re.search(r"memoire|methodologi|note technique|offre technique|dossier technique", texte):

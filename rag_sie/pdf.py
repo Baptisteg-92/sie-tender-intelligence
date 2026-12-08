@@ -99,7 +99,25 @@ def _par_pdfium(chemin: Path) -> tuple[list[tuple[int, str, bool]], str | None]:
             page.close()
     finally:
         pdf.close()
-    return pages, remarque
+    return _sans_entetes(pages), remarque
+
+
+def _sans_entetes(pages: list[tuple[int, str, bool]]) -> list[tuple[int, str, bool]]:
+    """Retire les lignes d'en-tête et de pied de page : celles qui reviennent sur au moins la moitié des pages
+    (numéros de page neutralisés). Elles polluent la recherche et sont prises pour des titres."""
+    import re
+    from collections import Counter
+
+    if len(pages) < 4:
+        return pages
+    cle = lambda l: re.sub(r"\d+", "#", " ".join(l.split()).lower())  # noqa: E731
+    vues: Counter = Counter()
+    for _, texte, _ in pages:
+        vues.update({cle(l) for l in texte.splitlines() if len(l.strip()) >= 4})
+    repetees = {k for k, n in vues.items() if n >= max(3, len(pages) / 2)}
+    if not repetees:
+        return pages
+    return [(n, "\n".join(l for l in t.splitlines() if cle(l) not in repetees), o) for n, t, o in pages]
 
 
 def lire_pdf(chemin: str | Path) -> tuple[list[tuple[int, str, bool]], str | None]:
