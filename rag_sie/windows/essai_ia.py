@@ -59,6 +59,8 @@ def comparer(nom: str, regles, avec_ia, duree_regles: float, duree_ia: float) ->
                  f"{len(b.get('corriges', []))} désaccord(s), {len(b.get('ecartes', []))} écarté(s) faute de citation exacte")
         if b.get("ecartes"):
             L.append("Écartés : " + " ; ".join(b["ecartes"][:20]))
+        if b.get("non_envoyees"):
+            L.append("Pièces non lues en entier par l'IA (plafond d'envoi) : " + " ; ".join(b["non_envoyees"][:20]))
     L += ["", "FICHE DE RENSEIGNEMENT", f"  {'rubrique':22s} | {'règles seules':45s} | avec l'IA"]
     marque = {"confirme": "= confirmé", "complete": "+ complété", "corrige": "≠ désaccord"}
     r0, r1 = regles.fiche.champs(), avec_ia.fiche.champs()
@@ -80,7 +82,7 @@ def comparer(nom: str, regles, avec_ia, duree_regles: float, duree_ia: float) ->
     L += [f"  [{e.categorie.value}] {_court(e.resume or e.texte, 160)}  ({e.source.fichier[-28:]} p.{e.source.page})" for e in vig]
     cadre = lambda c: c.cadre_reponse.fichier if c.cadre_reponse else "aucun"  # noqa: E731
     L += ["", f"PLAN IMPOSÉ POUR LE MÉMOIRE : règles : {cadre(regles)}  |  avec l'IA : {cadre(avec_ia)}",
-          f"  Trame proposée ({len(avec_ia.trame_memoire)} sections) : " + " ; ".join(_court(s.titre, 50) for s in avec_ia.trame_memoire[:12])]
+          f"  Trame proposée ({len(avec_ia.trame_memoire)} sections) : " + " ; ".join(_court(s.titre.split(" | ")[-1], 60) for s in avec_ia.trame_memoire[:12])]
     if b.get("remarques"):
         L += ["", "REMARQUES DE L'IA"] + [f"  - {_court(r, 300)}" for r in b["remarques"]]
     return "\n".join(L)
@@ -104,7 +106,7 @@ def trouver_memoire(affaire: Path) -> tuple[Path, str] | None:
 
     meilleur = None
     for f in sorted(affaire.rglob("*")):
-        if not f.is_file() or f.suffix.lower() not in (".pdf", ".docx", ".doc", ".odt") or not _NOM_MEMOIRE.search(f.stem):
+        if not f.is_file() or f.suffix.lower() not in (".pdf", ".docx", ".doc", ".odt") or not _NOM_MEMOIRE.search(re.sub(r"[_\-]+", " ", f.stem)):
             continue
         if re.search(r"dce|cctp|\brc\b", str(f.relative_to(affaire).parent), re.I):
             continue

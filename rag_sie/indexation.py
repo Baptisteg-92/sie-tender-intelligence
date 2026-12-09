@@ -32,7 +32,7 @@ from .droits import LecteurDroits, normaliser_comptes
 from .encodeurs import Encodeur
 from .entrepot import DocumentRAG
 from .exclusions import envoyable, raison_contenu, raison_exclusion
-from .lecture import conversion_disponible, lire
+from .lecture import chemin_long, conversion_disponible, lire
 from .metadonnees import metadonnees
 from .pdf import essai_ocr, ocr_disponible
 from .texte import normaliser
@@ -134,7 +134,7 @@ class EtatSynchro:
 
 def empreinte(chemin: Path) -> str:
     h = hashlib.sha256()
-    with chemin.open("rb") as f:
+    with chemin_long(chemin).open("rb") as f:
         for morceau in iter(lambda: f.read(1 << 20), b""):
             h.update(morceau)
     return h.hexdigest()
@@ -301,7 +301,7 @@ class Indexeur:
 
     def _traiter(self, racine, rel, p, connus, par_empreinte, disparus, forcer, rafraichir_droits, cr) -> None:
         connu = connus.get(rel)
-        st = p.stat()
+        st = chemin_long(p).stat()
         if connu and not forcer and not connu.exclu and self._a_relire(connu):
             forcer = True
             cr.relus += 1
