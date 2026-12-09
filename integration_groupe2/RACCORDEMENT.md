@@ -52,7 +52,10 @@ affichent le texte, les sources et les alertes que nous renvoyons.
   chez nous.
 
 **Décision de Baptiste (09/12) : option B, avec OpenAI comme IA.** Notre service se règle avec
-`SIE_LLM=openai`, `OPENAI_API_KEY` (clé du compte SIE) et, au choix, `SIE_OPENAI_URL=https://eu.api.openai.com/v1`.
+`SIE_LLM=openai`, `OPENAI_API_KEY` et, au choix, `SIE_OPENAI_URL=https://eu.api.openai.com/v1`.
+La clé est **celle du compte OpenAI de SIE, la même que leur application** (`~/SIE_data/ia.env`), saisie une seule
+fois sur le serveur et lue par les deux programmes. Les clés temporaires des essais (Anthropic, OpenAI de Baptiste)
+ne sont pas utilisées.
 Leur rédaction reste en repli automatique si notre service ne répond pas. Leur lecture IA du dossier
 (`analyse_ia.py`) reste chez eux.
 
@@ -118,8 +121,9 @@ avec deux bases séparées.
 
 - **Windows ou Docker** : le serveur SIE est sous Windows Server 2025 ; leur installation serveur est en Docker
   Linux. Notre service tourne directement sous Windows (`python -m rag_sie servir`). À décider avec SIE.
-- **Clé OpenAI** (compte SIE) : réglée chez nous pour la rédaction, et chez eux pour leur lecture IA du dossier
-  et le repli. Même clé possible des deux côtés, avec le plafond mensuel du compte SIE.
+- **Clé OpenAI** : une seule, celle du compte SIE (avec son plafond mensuel), partagée par leur lecture IA du
+  dossier, leur repli et notre rédaction. Le futur script d'installation la demande une fois et l'écrit dans un
+  fichier lu par les deux programmes, hors dépôt.
 - **Groupes admin** autorisés à lancer une synchronisation (`SIE_RAG_GROUPES_ADMIN`) : par exemple le groupe
   Windows qui donne le rôle « admin » dans leur application.
 - **Doublons à ne pas maintenir deux fois** : notre analyse du dossier, notre fiche et notre chiffrage restent dans
