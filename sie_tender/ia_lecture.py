@@ -241,7 +241,7 @@ def _nombre(texte) -> float | None:
 
 def _appeler(llm: ClientLLM, consigne: str, contenu: str) -> dict | None:
     try:
-        return llm.json(consigne, contenu, schema=SCHEMA, max_tokens=16000)
+        return llm.json(consigne, contenu, schema=SCHEMA, max_tokens=40000)
     except TypeError:   # moteur qui ne connaît pas les schémas
         return llm.json(consigne, contenu)
 
@@ -292,6 +292,9 @@ def relire_analyse(c: Consultation, llm: ClientLLM, cadre: list | None = None) -
     _vigilances(c, rep.get("vigilances"), idx, bilan)
     cadre = _cadre(c, rep.get("cadre_memoire"), idx, bilan, cadre, pages)
     bilan.remarques = [str(r).strip() for r in rep.get("remarques") or [] if str(r).strip()][:15]
+    if getattr(llm, "reponse_coupee", False):
+        bilan.remarques.insert(0, "La réponse de l'IA a été interrompue avant la fin : sa lecture est partielle "
+                                  "(les dernières rubriques, souvent les points de vigilance, peuvent manquer).")
     c.journal.append(bilan.resume())
     for libelle, noms in (("confirmé par l'IA", bilan.confirmes), ("complété par l'IA", bilan.completes),
                           ("désaccord entre les règles et l'IA, à vérifier", bilan.corriges),
