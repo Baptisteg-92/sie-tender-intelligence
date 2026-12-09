@@ -6,7 +6,10 @@
     SIE_RAG_ARCHIVES        racine des archives, de préférence en chemin UNC (\\\\serveur\\partage\\memoires)
     SIE_RAG_DONNEES         dossier local du service : verrou, état de synchro, journal des envois
     SIE_RAG_ENCODEUR        bge-m3 (défaut si installé) | hachage (sans dépendance, pour les essais)
-    SIE_RAG_RECLASSEUR      bge-reranker-v2-m3 | aucun (défaut)
+    SIE_RAG_RECLASSEUR      auto (défaut : tri par l'IA si une IA externe est autorisée et configurée, sinon aucun)
+                            | ia (tri par l'IA de SIE_LLM, voir tri.py) | bge-reranker-v2-m3 | aucun
+    SIE_LLM_TRI             IA du tri si différente de SIE_LLM (« moteur » ou « moteur:modèle ») ; SIE_LLM_MODELE_TRI :
+                            modèle du tri (défaut : le modèle rapide du fournisseur)
     SIE_RAG_MOTIF_VALIDES   expression qui reconnaît un mémoire validé dans son chemin
                             (à remplacer par la règle de SIE : dossier, nommage ou statut)
     SIE_RAG_EXCLUSIONS      motifs supplémentaires de fichiers à ne jamais indexer, séparés par « ; »
@@ -22,7 +25,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-MOTIF_VALIDES_DEFAUT = r"valid|d[ée]finitif|final|rendu|envoy"
+MOTIF_VALIDES_DEFAUT = r"valid|d[ée]finitif|final|rendu|envoy|dossier de r[ée]ponse|/offre/"
 
 
 def _liste(v: str | None) -> list[str]:
@@ -87,7 +90,7 @@ class ConfigRAG:
             base=e("SIE_RAG_BASE", ""),
             archives=e("SIE_RAG_ARCHIVES", ""),
             encodeur=e("SIE_RAG_ENCODEUR", "auto"),
-            reclasseur=e("SIE_RAG_RECLASSEUR", "aucun"),
+            reclasseur=e("SIE_RAG_RECLASSEUR", "auto"),
             motif_valides=e("SIE_RAG_MOTIF_VALIDES", MOTIF_VALIDES_DEFAUT),
             exclusions=_liste(e("SIE_RAG_EXCLUSIONS")),
             jeton=e("SIE_RAG_JETON", ""),

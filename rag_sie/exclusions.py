@@ -18,6 +18,9 @@ JAMAIS_INDEXES = [
     (r"\bcv\b|curriculum", "CV"),
     (r"passeport|carte (?:nationale )?d.?identite|\bcni\b|titre de sejour|permis de conduire", "pièce d'identité"),
     (r"bulletin(?:s)? de (?:paie|salaire)|fiche(?:s)? de paie|\brib\b|releve d.?identite bancaire", "paie ou banque"),
+    # Pièces administratives de candidature (archives SIE, dossier « Candidature ») : rien d'utile pour un mémoire.
+    (r"\bkbis\b|declaration (?:de |d.?)(?:ca|chiffre|effectifs?)|salaries? etrangers|attestations? (?:fiscales?|sociales?|de regularite|de vigilance|urssaf|conges|de cotisations)|"
+     r"attestation (?:d.?assurance|rc |cibtp)|\bprobtp\b|liasse fiscale|bilan comptable|\burssaf\b", "pièce administrative de candidature"),
     (r"arret (?:de travail|maladie)|visite medicale|aptitude medicale|mutuelle|dossier (?:du )?personnel|entretien annuel", "RH ou santé"),
 ]
 JAMAIS_ENVOYES = [

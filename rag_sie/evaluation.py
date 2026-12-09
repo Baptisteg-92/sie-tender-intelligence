@@ -20,7 +20,10 @@ from .recherche import Recherche
 
 
 def _pertinent(b, pertinents: list[str]) -> bool:
-    return any(b.fichier == p or b.affaire == p or b.fichier.startswith(p.rstrip("/") + "/") for p in pertinents)
+    """Le passage vient d'un document attendu, ou reprend mot pour mot un paragraphe d'un document attendu
+    (les mémoires se recopient : l'outil montre alors la version la plus récente, voir Recherche.diversifier)."""
+    fichiers = [b.fichier, *getattr(b, "aussi_dans", [])]
+    return any(b.affaire == p or f == p or f.startswith(p.rstrip("/") + "/") for p in pertinents for f in fichiers)
 
 
 def evaluer(recherche: Recherche, jeu: list[dict], k: int = 5, modes=("mots", "sens", "hybride")) -> dict:

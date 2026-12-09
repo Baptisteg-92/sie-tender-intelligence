@@ -1,15 +1,18 @@
 """Recherche hybride dans les archives.
 
-1. deux listes de candidats, chacune filtrée par les droits de l'utilisateur :
+1. pour la recherche par les mots, la question est complétée par les sigles du métier
+   (« SSI » ↔ « système de sécurité incendie ») ;
+2. deux listes de candidats, chacune filtrée par les droits de l'utilisateur :
    - par les mots (plein texte, racinisé, sans accents) : trouve les termes exacts, les références
      de normes, les noms de matériels ;
    - par le sens (vecteurs bge-m3) : trouve « chauffage urbain » pour « réseau de chaleur » ;
-2. fusion des deux classements (RRF : chaque liste vote selon le rang, pas selon le score brut) ;
-3. reclassement facultatif par un modèle local plus fin ;
-4. léger bonus aux passages de la même activité, du même type d'ouvrage, et récents
+3. fusion des deux classements (RRF : chaque liste vote selon le rang, pas selon le score brut) ;
+4. tri facultatif des 30 meilleurs candidats : par l'IA (SIE_RAG_RECLASSEUR=ia, voir tri.py), qui lit chaque
+   passage avec le nom de son affaire et le note de 0 à 3, ou par un modèle local plus fin ;
+5. léger bonus aux passages de la même activité, du même type d'ouvrage, et récents
    (de l'ordre d'une ou deux places de classement : il départage, il ne renverse pas) ;
-5. diversité : au plus 2 passages par affaire, et les paragraphes recopiés d'un mémoire à l'autre
-   ne sont montrés qu'une fois (on garde la version la plus récente).
+6. diversité : au plus 2 passages par affaire, et les paragraphes recopiés d'un mémoire à l'autre
+   ne sont montrés qu'une fois (la version la plus récente, avec la liste des autres dossiers qui la contiennent).
 """
 from __future__ import annotations
 
@@ -19,12 +22,18 @@ from datetime import date
 from .encodeurs import Encodeur, Reclasseur
 from .entrepot import BlocTrouve, Filtre
 from .texte import normaliser
+from .vocabulaire import etendre
 
 K_RRF = 60
 # Bonus de contexte, exprimé en « places » de classement : il départage des passages proches,
 # il ne fait pas passer un passage moyen devant un passage nettement meilleur.
 UNITE_RRF = 1 / (K_RRF + 1) - 1 / (K_RRF + 3)
 UNITE_RECLASSEMENT = 0.25
+# Tri par l'IA : la note (0 à 3) décide ; à note égale, le rang de la fusion départage (au plus 0,5 point),
+# puis le bonus de contexte (au plus 0,25 point : l'IA a déjà vu l'affaire d'origine et la demande).
+N_TRI = 30
+POIDS_RANG_TRI = 0.5
+UNITE_TRI_IA = 0.1
 
 
 @dataclass
@@ -36,10 +45,20 @@ class Contexte:
 
 
 def fusion_rrf(listes: list[list[tuple[int, float]]], k: int = K_RRF) -> dict[int, float]:
+    """Chaque liste donne 1 / (k + rang) à ses passages. Un passage absent d'une liste y est compté comme classé
+    juste après le dernier : sans cela, un passage placé premier par une seule des deux recherches passerait
+    derrière tous ceux que les deux ont repérés, même très loin dans chaque liste."""
     scores: dict[int, float] = {}
     for liste in listes:
         for rang, (i, _) in enumerate(liste, 1):
             scores[i] = scores.get(i, 0.0) + 1.0 / (k + rang)
+    if len(listes) > 1:
+        for liste in listes:
+            presents = {i for i, _ in liste}
+            defaut = 1.0 / (k + len(liste) + 1)
+            for i in scores:
+                if i not in presents:
+                    scores[i] += defaut
     return scores
 
 
@@ -56,7 +75,8 @@ class Recherche:
         listes = []
         rangs: dict[str, dict[int, int]] = {}
         if mode in ("hybride", "mots"):
-            t = self.entrepot.chercher_texte(requete, filtre, n)
+            # Sigles développés pour la recherche par les mots seulement : le modèle de sens gère déjà les synonymes.
+            t = self.entrepot.chercher_texte(etendre(requete), filtre, n)
             listes.append(t)
             rangs["mots"] = {i: r for r, (i, _) in enumerate(t, 1)}
         if mode in ("hybride", "sens"):
@@ -76,14 +96,27 @@ class Recherche:
         contexte = contexte or Contexte()
         requete_sens = f"{requete}\n{contexte.texte}".strip() if contexte.texte else None
         cands = self.candidats(requete, filtre, 40, mode, requete_sens)
-        if self.reclasseur and cands:
-            sc = self.reclasseur.scores(requete, [f"{b.chemin_titres}\n{b.texte}" for b in cands[:30]])
+        unite = UNITE_RRF
+        if self.reclasseur and cands and hasattr(self.reclasseur, "noter"):
+            from .tri import NOTE_NEUTRE
+            login = getattr(filtre.utilisateur, "login", "") if filtre.utilisateur else ""
+            notes = self.reclasseur.noter(requete, cands[:N_TRI], contexte.texte, login)
+            if notes is not None:   # sinon l'IA n'a pas répondu : on garde le classement de la fusion
+                for rang, b in enumerate(cands):
+                    if rang < N_TRI:
+                        b.scores["tri_ia"] = notes.get(b.id)
+                        b.score = notes.get(b.id, NOTE_NEUTRE) + POIDS_RANG_TRI * (1 - rang / N_TRI)
+                    else:
+                        b.score = -1.0 - rang / len(cands)
+                unite = UNITE_TRI_IA
+        elif self.reclasseur and cands:
+            sc = self.reclasseur.scores(requete, [f"{b.chemin_titres}\n{b.texte}" for b in cands[:N_TRI]])
             for b, s in zip(cands, sc):
                 b.scores["reclassement"] = round(s, 4)
                 b.score = s
-            cands = sorted(cands[:30], key=lambda b: -b.score) + cands[30:]
+            cands = sorted(cands[:N_TRI], key=lambda b: -b.score) + cands[N_TRI:]
+            unite = UNITE_RECLASSEMENT
         annee = date.today().year
-        unite = UNITE_RECLASSEMENT if self.reclasseur else UNITE_RRF
         for b in cands:
             points = 0.0
             if contexte.activites and set(b.activites) & set(contexte.activites):
@@ -98,20 +131,20 @@ class Recherche:
 
     @staticmethod
     def diversifier(cands: list[BlocTrouve], k: int, max_par_affaire: int) -> list[BlocTrouve]:
-        # Paragraphes identiques dans plusieurs mémoires : on garde le plus récent.
-        par_empreinte: dict[str, BlocTrouve] = {}
+        """Les mémoires reprennent souvent les mêmes paragraphes d'une affaire à l'autre. Un paragraphe recopié
+        n'est montré qu'une fois, à la place de sa copie la mieux classée : on affiche la version la plus récente
+        et on note dans « aussi_dans » les autres dossiers qui la contiennent."""
+        groupes: dict[str, list[BlocTrouve]] = {}
         for b in cands:
-            e = _empreinte_texte(b.texte)
-            if e not in par_empreinte or (b.annee or 0) > (par_empreinte[e].annee or 0):
-                par_empreinte[e] = b
-        gardes = {id(b) for b in par_empreinte.values()}
+            groupes.setdefault(_empreinte_texte(b.texte), []).append(b)
         out, par_affaire = [], {}
-        for b in cands:
-            if id(b) not in gardes:
-                continue
+        for copies in groupes.values():   # dans l'ordre de la copie la mieux classée
+            b = max(copies, key=lambda c: c.annee or 0)
             if par_affaire.get(b.affaire, 0) >= max_par_affaire:
                 continue
             par_affaire[b.affaire] = par_affaire.get(b.affaire, 0) + 1
+            b.score = max(c.score for c in copies)
+            b.aussi_dans = sorted({c.fichier for c in copies if c.fichier != b.fichier})
             out.append(b)
             if len(out) >= k:
                 break

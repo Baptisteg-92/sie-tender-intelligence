@@ -20,7 +20,8 @@ from .texte import nettoyer
 
 # Marqueur posé par lire_docx_titres : « ## Titre » = titre de niveau 2.
 _MARQUE = re.compile(r"^(#{1,6})\s+(\S.{0,150})$")
-_NUMERO = re.compile(r"^\s*(\d{1,2}(?:\.\d{1,2}){0,3})\s*[.)\-–]?\s+([A-ZÀ-Ýa-zà-ý«(][^\n]{2,110})$")
+_NUMERO = re.compile(r"^\s*(\d{1,2}(?:\.\d{1,2}){0,3})(?:(\s*[.)\-–/])\s*|\s+)([A-ZÀ-Ýa-zà-ý«(][^\n]{2,110})$")
+_ADRESSE = re.compile(r"^(?:bis |ter )?(?:rue|avenue|av\.?|boulevard|bd|place|all[ée]e|chemin|impasse|quai|route|cours|square)\b", re.I)
 _CHAPITRE = re.compile(r"^\s*(?:chapitre|partie|titre)\s+([IVX]+|\d{1,2})\b\s*[.:\-–]?\s*(.{0,110})$", re.I)
 _ROMAIN = re.compile(r"^\s*([IVX]{1,5})\s*[.)\-–]\s+([A-ZÀ-Ý][^\n]{2,110})$")
 _MAJUSCULES = re.compile(r"^[A-ZÀ-Ý][A-ZÀ-Ý0-9 '’,()/&\-–]{5,90}$")
@@ -69,7 +70,12 @@ def titre_de_ligne(ligne: str) -> tuple[int, str] | None:
         return 1, ligne
     m = _NUMERO.match(ligne)
     if m:
-        titre = m.group(2).strip()
+        titre = m.group(3).strip()
+        # « 7 rue Oberkampf », « 6 fourgonnettes conduites par... », « 16 dans le CCTP » : pas des titres.
+        if _ADRESSE.match(titre):
+            return None
+        if "." not in m.group(1) and not m.group(2) and not titre[:1].isupper():
+            return None
         if (titre.endswith((".", ";", ",", ":")) and not titre.endswith("...")) or len(titre.split()) > 14:
             return None
         if re.search(r"\d\s*(?:%|€|eur|points?|jours?|mois|ml|m2|m²|kg)\b", titre, re.I):
