@@ -11,6 +11,7 @@ La personne qui lance l'essai relit le rapport avant de le transmettre.
 from __future__ import annotations
 
 import csv
+import os
 import re
 import time
 from collections import Counter
@@ -93,6 +94,33 @@ def _controle_affaires(docs: list[tuple]) -> list[str]:
     return lignes
 
 
+def _essais_tri(m: Moteur, questions: list[dict], k: int) -> list[tuple[str, dict, str]]:
+    """Recherche hybride suivie du tri par l'IA, pour chaque IA de SIE_RAG_TRI_ESSAI (« moteur:modèle » séparés
+    par « ; ») ou, à défaut, pour l'IA de tri configurée si SIE_RAG_RECLASSEUR=ia. Renvoie (nom, scores, bilan)."""
+    from .evaluation import evaluer
+    from .recherche import Recherche
+    from .redacteurs import redacteur_tri
+    from .tri import ReclasseurIA
+
+    choix = [x.strip() for x in os.getenv("SIE_RAG_TRI_ESSAI", "").split(";") if x.strip()]
+    if not choix and m.config.reclasseur.lower() == "ia":
+        choix = [""]
+    out = []
+    for c in choix:
+        try:
+            red = redacteur_tri(c or None)
+        except Exception as e:
+            out.append((f"tri IA {c}".strip(), {"rappel@k": 0.0, "mrr": 0.0, "details": [{"rang": None} for _ in questions]},
+                        f"ÉCHEC à la création : {type(e).__name__} {str(e)[:200]}"))
+            continue
+        if red.nom == "aucun":
+            continue
+        tri = ReclasseurIA(red, m.journal)
+        res = evaluer(Recherche(m.entrepot, m.encodeur, tri), questions, k=k, modes=("hybride",))["modes"]["hybride"]
+        out.append((f"tri {red.nom.split(':')[-1]}", res, tri.bilan()))
+    return out
+
+
 def rapport(m: Moteur, jeu: str | None = None, k: int = 5) -> str:
     docs = _documents(m)
     lus = [d for d in docs if not d[4]]
@@ -123,15 +151,22 @@ def rapport(m: Moteur, jeu: str | None = None, k: int = 5) -> str:
         if not questions:
             lignes.append(f"Jeu de questions {jeu} : aucune ligne complète (question + documents_attendus).")
         else:
-            r = evaluer(m.recherche, questions, k=k)
-            lignes += ["Qualité de la recherche :", tableau(r), "",
-                       f"Rang du premier bon document par question (« - » = absent des {k} premiers). Un bon document compte",
+            from .recherche import Recherche
+            r = evaluer(Recherche(m.entrepot, m.encodeur, None), questions, k=k)   # sans tri : la base de comparaison
+            tris = _essais_tri(m, questions, k)
+            for nom, res, _ in tris:
+                r["modes"][nom] = res
+            lignes += ["Qualité de la recherche :", tableau(r), ""]
+            for nom, _, bilan in tris:
+                lignes.append(f"  {nom} : {bilan}")
+            colonnes = ["mots", "sens", "hybride"] + [nom for nom, _, _ in tris]
+            lignes += [f"Rang du premier bon document par question (« - » = absent des {k} premiers). Un bon document compte",
                        "aussi quand son paragraphe est montré depuis une affaire plus récente qui le reprend mot pour mot.",
-                       f"  {'':4s} {'mots':>5s} {'sens':>5s} {'hybride':>8s}"]
+                       f"  {'':4s} " + " ".join(f"{c[:22]:>{max(8, len(c[:22]))}s}" for c in colonnes)]
             modes = r["modes"]
             for i in range(len(questions)):
                 rang = lambda mode: str(modes[mode]["details"][i]["rang"] or "-")  # noqa: E731
-                lignes.append(f"  Q{i + 1:02d}  {rang('mots'):>5s} {rang('sens'):>5s} {rang('hybride'):>8s}")
+                lignes.append(f"  Q{i + 1:02d}  " + " ".join(f"{rang(c):>{max(8, len(c[:22]))}s}" for c in colonnes))
             connus = {d[6] for d in docs} | {d[0].replace('\\', '/') for d in docs}
             manquants = sorted({p for q in questions for p in q["pertinents"]
                                 if not any(c == p or c.startswith(p.rstrip('/') + '/') for c in connus)})

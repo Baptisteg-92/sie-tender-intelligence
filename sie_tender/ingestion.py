@@ -16,7 +16,8 @@ EXTENSIONS_PLANS = {".dwg", ".dxf", ".png", ".jpg", ".jpeg", ".tif", ".tiff"}
 
 # Mots repérés dans le nom de fichier puis, à défaut, dans la première page.
 _INDICES_TYPE: list[tuple[TypePiece, list[str]]] = [
-    (TypePiece.RC, [r"\brc\b", "reglement de (la )?consultation"]),
+    # Acheteur privé : la « lettre de consultation » tient lieu de règlement.
+    (TypePiece.RC, [r"\brc\b|\brpao\b|lettre (?:de )?consultation", "reglement de (la )?consultation"]),
     (TypePiece.CCAP, [r"\bccap\b", "cahier des clauses administratives particulieres"]),
     (TypePiece.CCTP, [r"\bcctp\b", "cahier des clauses techniques particulieres"]),
     (TypePiece.AE, [r"\bae\b", "acte d'engagement"]),
@@ -27,7 +28,9 @@ _INDICES_TYPE: list[tuple[TypePiece, list[str]]] = [
 
 _LOT = re.compile(r"\b(?:macro[\s-]*)?lot\s*(?:n\s*[°o]?\s*)?(\d{1,2})\b|\bml\s*(\d)\b", re.IGNORECASE)
 # Annexes et notices génériques (DUME, DC1/DC2, signature électronique) : jamais RC/CCAP/AE, ni source d'exigences.
-_ANNEXE_NOM = re.compile(r"^annexe\b|\bannexe \d+ (?:au|du) |note explicative|\bdume\b|signature electronique|\bdc[1-4]\b")
+# Le cadre de réponse technique (CRT) et la trame de mémoire sont des annexes à remplir, pas le règlement.
+_ANNEXE_NOM = re.compile(r"^annexe\b|\bannexe \d+ (?:au|du) |note explicative|\bdume\b|signature electronique|\bdc[1-4]\b"
+                         r"|\bcrt\b|cadre (?:de )?reponse|trame (?:du |de )?memoire|^memoire technique$")
 _PARASITES = re.compile(r"^(?:thumbs\.db|desktop\.ini|\.ds_store)$|\.(?:log|tmp|bak|lnk|ini)$", re.IGNORECASE)
 
 

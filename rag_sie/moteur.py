@@ -33,8 +33,27 @@ class Moteur:
         return ouvrir(self.config.base, self.encodeur.nom, self.encodeur.dimension)
 
     @cached_property
+    def reclasseur(self):
+        """« ia » : tri des passages par l'IA (voir tri.py). Si l'IA n'est pas utilisable (pas d'autorisation,
+        pas de clé, bibliothèque absente), la recherche fonctionne sans tri et le dit dans `avertissement_tri`."""
+        self.avertissement_tri = ""
+        if self.config.reclasseur.lower() != "ia":
+            return choisir_reclasseur(self.config.reclasseur)
+        from .redacteurs import redacteur_tri
+        from .tri import ReclasseurIA
+        try:
+            red = redacteur_tri()
+        except Exception as e:
+            self.avertissement_tri = f"Tri des passages par l'IA indisponible : {type(e).__name__} {str(e)[:200]}"
+            return None
+        if red.nom == "aucun":
+            self.avertissement_tri = "Tri des passages par l'IA demandé, mais aucune IA n'est configurée (SIE_LLM)."
+            return None
+        return ReclasseurIA(red, self.journal)
+
+    @cached_property
     def recherche(self) -> Recherche:
-        return Recherche(self.entrepot, self.encodeur, choisir_reclasseur(self.config.reclasseur))
+        return Recherche(self.entrepot, self.encodeur, self.reclasseur)
 
     @cached_property
     def indexeur(self) -> Indexeur:

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
@@ -474,3 +475,241 @@ def test_rapport_controle_par_affaire(moteur, tmp_path):
 
     texte = rapport(moteur)
     assert "Contrôle par affaire" in texte and "sans mémoire lisible reconnu" in texte and "Outils de lecture" in texte
+
+
+# --- Tri des passages par l'IA ---------------------------------------------------------------
+class FauxTrieur:
+    """IA factice : note 3 les passages dont l'en-tête ou le texte contient `mot`, 0 les autres."""
+    nom, externe = "faux-tri", True
+
+    def __init__(self, mot="", reponse=None, erreur=None):
+        self.mot, self.reponse, self.erreur, self.contenus = mot, reponse, erreur, []
+
+    def structurer(self, consigne, contenu, schema, max_tokens=8000, effort=None):
+        self.contenus.append(contenu)
+        if self.erreur:
+            return Reponse("", erreur=self.erreur)
+        if self.reponse is not None:
+            return Reponse("", donnees=self.reponse, cout_usd=0.001)
+        blocs = re.split(r"\n\n(?=\[\d+\] Affaire : )", contenu.split("Passages :\n\n", 1)[1])
+        notes = [{"passage": i, "note": 3 if self.mot.lower() in b.lower() else 0} for i, b in enumerate(blocs, 1)]
+        return Reponse("", donnees={"notes": notes}, cout_usd=0.001)
+
+
+def test_tri_ia_remonte_les_passages_notes_et_respecte_les_garde_fous(moteur):
+    from rag_sie.recherche import Recherche
+    from rag_sie.tri import ReclasseurIA
+
+    sans = Recherche(moteur.entrepot, moteur.encodeur, None)
+    requete, filtre = "tableau général basse tension projecteurs LED prix", Filtre(utilisateur=BE, types=["memoire", "prix"])
+    base = sans.chercher(requete, filtre, k=8)
+    assert len({b.affaire for b in base}) >= 2
+    cible = base[-1].affaire                                  # l'affaire la moins bien classée sans tri
+    faux = FauxTrieur(mot=f"Affaire : {cible}")
+    avec = Recherche(moteur.entrepot, moteur.encodeur, ReclasseurIA(faux, moteur.journal))
+    res = avec.chercher(requete, filtre, k=8)
+    assert res[0].affaire == cible and res[0].scores["tri_ia"] == 3      # le nom de l'affaire, vu par l'IA, décide
+    envoye = faux.contenus[0]
+    assert "Demande : " + requete in envoye and "Affaire : " in envoye
+    assert "DPGF" not in envoye and ".xlsx" not in envoye                 # jamais de prix, même pour une simple note
+    assert any(b.fichier.endswith(".xlsx") for b in res)                  # mais les prix restent dans les résultats
+    ligne = moteur.journal.lire()[-1]
+    assert ligne["usage"] == "tri des passages" and ligne["utilisateur"] == BE.login and "texte" not in ligne
+    avec.chercher(requete, filtre, k=8)
+    assert len(faux.contenus) == 1                                        # même recherche : pas de second appel payant
+
+
+@pytest.mark.parametrize("panne", [{"erreur": "panne"}, {"reponse": {"notes": []}}, {"reponse": {"notes": [{"passage": 1, "note": 3}]}},
+                                   {"reponse": {"autre": 1}}])
+def test_tri_ia_en_panne_ne_change_rien(moteur, panne):
+    from rag_sie.recherche import Recherche
+    from rag_sie.tri import ReclasseurIA
+
+    requete, filtre = "maintien du système de sécurité incendie en site occupé", Filtre(utilisateur=BE)
+    base = [b.id for b in Recherche(moteur.entrepot, moteur.encodeur, None).chercher(requete, filtre, k=8)]
+    tri = ReclasseurIA(FauxTrieur(**panne))
+    assert [b.id for b in Recherche(moteur.entrepot, moteur.encodeur, tri).chercher(requete, filtre, k=8)] == base
+    assert tri.echecs == 1
+
+
+def test_passage_juge_hors_sujet_non_transmis_a_la_redaction(moteur):
+    from rag_sie.recherche import Recherche
+    from rag_sie.tri import ReclasseurIA
+
+    class Tout(FauxRedacteur, FauxTrieur):
+        def __init__(self):
+            FauxRedacteur.__init__(self)
+            FauxTrieur.__init__(self, mot="incendie")
+
+    faux = Tout()
+    rech = Recherche(moteur.entrepot, moteur.encodeur, ReclasseurIA(faux, moteur.journal))
+    br = rediger(DemandeSection("Continuité du système de sécurité incendie en site occupé"), rech, faux, Filtre(utilisateur=BE),
+                 moteur.journal, BE.login)
+    hors_sujet = [p for p in br.passages if p.get("note_ia") == 0]
+    assert hors_sujet and all(not p["envoye"] and "hors sujet" in p["motif"] for p in hors_sujet)
+    assert not {str(p["bloc_id"]) for p in hors_sujet} & {p.ref for p in faux.recu}
+
+
+# --- Contrôle du mémoire face aux critères ---------------------------------------------------
+MEMOIRE = """Nous affectons au chantier un chargé d'affaires et un chef de chantier habilité.
+Les déchets de chantier sont triés en cinq flux sur une aire dédiée, avec bordereaux de suivi.
+Le planning détaillé sera fourni. [À COMPLÉTER : durée de la phase de préparation]"""
+
+
+class FauxControleur:
+    nom, externe = "faux-controle", True
+
+    def __init__(self, constats, synthese="Le phasage manque."):
+        self.constats, self.synthese, self.contenu = constats, synthese, None
+
+    def structurer(self, consigne, contenu, schema, max_tokens=8000, effort=None):
+        self.contenu = contenu
+        return Reponse("", donnees={"constats": self.constats, "synthese": self.synthese}, cout_usd=0.02)
+
+
+def test_controle_du_memoire_verifie_les_phrases_citees(moteur):
+    from rag_sie.controle import Point, controler
+
+    points = [Point("Moyens humains affectés au chantier", "sous_critere", 20), Point("Gestion des déchets", "sous_critere", 10),
+              Point("Phasage en site occupé", "exigence"), Point("Démarche d'insertion", "exigence")]
+    faux = FauxControleur([
+        {"point": 1, "statut": "couvert", "extrait": "Nous affectons au chantier un chargé d'affaires et un chef de chantier habilité.", "commentaire": "Effectifs non chiffrés."},
+        {"point": 2, "statut": "couvert", "extrait": "Les déchets sont valorisés à 90 % par une filière agréée.", "commentaire": ""},
+        {"point": 3, "statut": "absent", "extrait": "", "commentaire": "Aucun phasage décrit."},
+        {"point": 9, "statut": "couvert", "extrait": "hors liste", "commentaire": ""}])
+    ctl = controler(MEMOIRE, points, faux, moteur.journal, BE.login, "Modernisation du SSI d'une école")
+    assert [c.statut for c in ctl.constats] == ["couvert", "a_verifier", "absent", "a_verifier"]
+    assert ctl.constats[0].extrait_verifie and not ctl.constats[1].extrait_verifie     # phrase inventée : pas crue sur parole
+    assert "introuvable" in ctl.constats[1].commentaire and "non traité" in ctl.constats[3].commentaire
+    assert ctl.a_completer == 1 and ctl.compte() == {"absent": 1, "a_verifier": 2, "partiel": 0, "couvert": 1}
+    assert "[1] (sous-critère, 20 % de la note) Moyens humains" in faux.contenu and "MÉMOIRE À CONTRÔLER" in faux.contenu
+    texte = ctl.texte()
+    assert texte.index("[ABSENT] Phasage") < texte.index("[couvert] Moyens humains")     # les manques d'abord
+    ligne = moteur.journal.lire()[-1]
+    assert ligne["usage"] == "contrôle du mémoire" and ligne["points"] == 4 and "memoire" not in ligne
+
+
+def test_controle_sans_points_ou_sans_memoire():
+    from rag_sie.controle import Point, controler, lire_points
+
+    assert "vide" in controler("  ", [Point("x")], FauxControleur([])).erreur
+    assert "Aucun critère" in controler(MEMOIRE, [], FauxControleur([])).erreur
+    pts = lire_points("Valeur technique ; 60 %\n  - Moyens humains ; 30\n  - Méthodologie ; 60\nPrix ; 40\n! Visite obligatoire\n# commentaire\n")
+    assert [(p.texte, p.nature, p.poids) for p in pts] == [("Valeur technique", "critere", 60.0), ("Moyens humains", "sous_critere", 30.0),
+                                                            ("Méthodologie", "sous_critere", 60.0), ("Prix", "critere", 40.0),
+                                                            ("Visite obligatoire", "exigence", None)]
+
+
+def test_brouillon_relu_face_aux_exigences(moteur):
+    class Tout(FauxRedacteur, FauxControleur):
+        def __init__(self):
+            FauxRedacteur.__init__(self)
+            FauxControleur.__init__(self, [{"point": 1, "statut": "couvert", "extrait": "Nous maintenons le SSI en service.", "commentaire": ""},
+                                           {"point": 2, "statut": "absent", "extrait": "", "commentaire": "Rien sur les résidents."}])
+
+    d = DemandeSection("Continuité du système de sécurité incendie en site occupé", critere="Valeur technique", ponderation=40,
+                       exigences=["maintenir la sécurité des résidents pendant les travaux"], controler=True)
+    br = rediger(d, moteur.recherche, Tout(), Filtre(utilisateur=BE), moteur.journal, BE.login)
+    assert [c["statut"] for c in br.controle["constats"]] == ["couvert", "absent"]
+    assert any("Relecture du brouillon" in a and "résidents" in a for a in br.avertissements)
+    assert br.cout_usd == pytest.approx(0.032)
+
+
+def test_service_controle(moteur):
+    from fastapi.testclient import TestClient
+
+    from rag_sie.service import creer_app
+
+    moteur._redacteur = FauxControleur([{"point": 1, "statut": "absent", "extrait": "", "commentaire": "Rien."}])
+    moteur.__dict__.pop("redacteur", None)
+    moteur.config.jeton = "secret"
+    client = TestClient(creer_app(moteur, planifier=False))
+    r = client.post("/control", json={"memoire": MEMOIRE, "points": [{"texte": "Démarche d'insertion", "nature": "exigence"}]},
+                    headers={"Authorization": "Bearer secret", "X-SIE-Utilisateur": BE.login, "X-SIE-Groupes": ";".join(BE.groupes)})
+    assert r.status_code == 200 and r.json()["compte"]["absent"] == 1 and r.json()["a_completer"] == 1
+
+
+# --- Réponses structurées des moteurs --------------------------------------------------------
+def test_claude_structure_avec_schema_puis_sans_si_refuse(monkeypatch):
+    from types import SimpleNamespace as NS
+
+    from rag_sie.redacteurs import AnthropicRedacteur
+
+    monkeypatch.setenv("SIE_LLM_EXTERNE_AUTORISE", "oui")
+    appels = []
+
+    class Messages:
+        def create(self, **args):
+            appels.append(args)
+            if "format" in args["output_config"]:
+                raise RuntimeError("output_config.format: schema not supported")
+            return NS(stop_reason="end_turn", usage=NS(input_tokens=1000, output_tokens=100),
+                      content=[NS(type="text", text='Voici : ```json\n{"notes": [{"passage": 1, "note": 2}]}\n```')])
+
+    client = NS(messages=Messages(), beta=NS(messages=Messages()))
+    r = AnthropicRedacteur("claude-haiku-5-5", client=client)
+    rep = r.structurer("Note.", "contenu", {"type": "object"}, effort="low")
+    assert rep.donnees == {"notes": [{"passage": 1, "note": 2}]} and rep.erreur is None and rep.cout_usd > 0
+    assert "betas" not in appels[0]                                   # pas de relance côté serveur pour Haiku
+    assert appels[1]["output_config"] == {"effort": "low"} and "JSON" in appels[1]["system"]
+    r.structurer("Note.", "contenu", {"type": "object"})
+    assert len(appels) == 3                                           # le refus du schéma est retenu : un seul appel ensuite
+
+
+def test_modele_de_tri_par_defaut(monkeypatch):
+    from rag_sie import redacteurs
+
+    vus = []
+    monkeypatch.setattr(redacteurs, "redacteur", lambda choix=None: vus.append(choix))
+    monkeypatch.setenv("SIE_LLM", "anthropic")
+    redacteurs.redacteur_tri()
+    redacteurs.redacteur_tri("openai")
+    redacteurs.redacteur_tri("anthropic:claude-sonnet-5-5")
+    monkeypatch.setenv("SIE_LLM_MODELE_TRI", "claude-sonnet-5-5")
+    redacteurs.redacteur_tri()
+    assert vus == ["anthropic:claude-haiku-5-5", "openai:gpt-6-luna", "anthropic:claude-sonnet-5-5", "anthropic:claude-sonnet-5-5"]
+
+
+def test_script_d_essai_du_brouillon_trie_et_relu(moteur, capsys):
+    import importlib.util
+
+    from rag_sie.tri import ReclasseurIA
+
+    class Tout(FauxRedacteur, FauxTrieur, FauxControleur):
+        def __init__(self):
+            FauxRedacteur.__init__(self)
+            FauxTrieur.__init__(self, mot="incendie")
+            self.constats, self.synthese = [{"point": 1, "statut": "couvert", "extrait": "Nous maintenons le SSI en service.", "commentaire": ""}], "Synthèse."
+
+        def structurer(self, consigne, contenu, schema, max_tokens=8000, effort=None):
+            cible = FauxControleur if "MÉMOIRE À CONTRÔLER" in contenu else FauxTrieur
+            return cible.structurer(self, consigne, contenu, schema, max_tokens, effort)
+
+    faux = Tout()
+    moteur._redacteur = faux
+    moteur.__dict__["reclasseur"] = ReclasseurIA(faux, moteur.journal)
+    for cle in ("redacteur", "recherche"):
+        moteur.__dict__.pop(cle, None)
+    chemin = Path(__file__).resolve().parents[1] / "windows" / "essai_brouillon.py"
+    spec = importlib.util.spec_from_file_location("essai_brouillon", chemin)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.main(moteur) == 0
+    sortie = capsys.readouterr().out
+    assert "PASSAGES TROUVÉS" in sortie and "note 3" in sortie and "BROUILLON" in sortie
+    assert "RELECTURE DU BROUILLON" in sortie and "[couvert]" in sortie and "tri des passages : ia:faux" in sortie
+
+
+def test_rapport_compare_la_recherche_avec_et_sans_tri(moteur, monkeypatch, tmp_path):
+    from rag_sie import redacteurs
+    from rag_sie.diagnostic import rapport
+
+    jeu = tmp_path / "jeu.json"
+    jeu.write_text(json.dumps(JEU_DEMO[:4], ensure_ascii=False), encoding="utf-8")
+    monkeypatch.setenv("SIE_RAG_TRI_ESSAI", "faux:rapide;faux:principal")
+    monkeypatch.setattr(redacteurs, "redacteur_tri", lambda choix=None: SimpleNamespace(
+        nom=choix, externe=True, structurer=FauxTrieur(mot="").structurer))
+    texte = rapport(moteur, str(jeu), 5)
+    assert "tri rapide" in texte and "tri principal" in texte and "4 appel(s), 0 sans réponse exploitable" in texte
+    entete = next(l for l in texte.splitlines() if "hybride" in l and "tri rapide" in l and "mots" in l)
+    assert len(next(l for l in texte.splitlines() if l.strip().startswith("Q01")).split()) == 6 and entete

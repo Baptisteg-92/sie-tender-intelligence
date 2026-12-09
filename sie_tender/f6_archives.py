@@ -200,6 +200,11 @@ _A_COMPLETER_PAR_SIE = {"Organisation de l'équipe projet", "Moyens humains", "M
 # --- Cadre de réponse imposé par l'acheteur -------------------------------------------
 _CADRE = re.compile(r"cadre (?:de (?:la )?reponse|du memoire|de memoire)|trame (?:du|de) memoire|memoire technique (?:comprendra|sera (?:structure|presente|organise)|respectera|suivra)"
                     r"|(?:en suivant|selon) les chapitres", re.I)
+# Dans un règlement, « cadre de réponse » renvoie le plus souvent à un autre fichier : le règlement n'impose lui-même
+# un plan que s'il l'annonce (« le mémoire technique comprendra… »), et seulement dans les lignes qui suivent.
+_CADRE_REGLEMENT = re.compile(r"memoire technique (?:comprendra|sera (?:structure|presente|organise)|respectera|suivra)"
+                              r"|(?:en suivant|selon) les chapitres", re.I)
+_NOM_CADRE = re.compile(r"cadre[\s_-]*(?:de[\s_-]*)?r[ée]ponse|\bCRT\b|trame[\s_-]*(?:du[\s_-]*|de[\s_-]*)?m[ée]moire", re.I)
 _CHAPITRE = re.compile(r"^\s*(?:(?:chapitre|partie)\s+(?P<c>\d+|[IVX]+)|(?P<n>\d{1,2}(?:\.\d{1,2}){0,2}))\s*[.)]?\s*[-–:.]?\s+(?P<t>[A-ZÀ-Ýa-zà-ý][^\n]{3,140})$", re.M | re.I)
 
 
@@ -221,9 +226,12 @@ def cadre_reponse(pieces) -> list[ChapitreCadre]:
     from .recherche_texte import source
 
     ordre = {TypePiece.ANNEXE: 0, TypePiece.AUTRE: 1, TypePiece.RC: 2}
-    for p in sorted((p for p in pieces if (p.type in ordre or re.search(r"cadre[\s_-]*de[\s_-]*r[ée]ponse", p.fichier, re.I)) and p.lisible and p.pages), key=lambda p: (not re.search(r"cadre[\s_-]*de[\s_-]*r[ée]ponse", p.fichier, re.I), ordre.get(p.type, 3), p.fichier)):
+    nomme = lambda p: bool(_NOM_CADRE.search(p.fichier.replace("_", " ")))  # noqa: E731
+    candidates = sorted((p for p in pieces if (p.type in ordre or nomme(p)) and p.lisible and p.pages),
+                        key=lambda p: (not nomme(p), ordre.get(p.type, 3), p.fichier))
+    for p in candidates:
         chapitres: list[ChapitreCadre] = []
-        if re.search(r"cadre[\s_-]*de[\s_-]*r[ée]ponse", p.fichier, re.I):
+        if nomme(p):
             for page in p.pages:
                 for m in _CHAPITRE_CRT.finditer(page.texte):
                     numero = m.group("c") or m.group("n")
@@ -235,17 +243,35 @@ def cadre_reponse(pieces) -> list[ChapitreCadre]:
             if len(chapitres) >= 2:
                 return chapitres
             chapitres = []
+        reglement = p.type == TypePiece.RC and not nomme(p)
         for page in p.pages:
-            m_cadre = _CADRE.search(normaliser(page.texte))
-            if not m_cadre and not chapitres and not re.search(r"cadre[\s_-]*de[\s_-]*r[ée]ponse", p.fichier, re.I):
+            norm = normaliser(page.texte)
+            m_cadre = (_CADRE_REGLEMENT if reglement else _CADRE).search(norm)
+            if reglement:
+                chapitres = []          # dans un règlement, le plan tient sur la page qui l'annonce
+                if not m_cadre:
+                    continue
+            elif not m_cadre and not chapitres and not nomme(p):
                 continue
+            debut = 0
+            if reglement:   # seules les lignes qui suivent l'annonce comptent
+                debut, pos = int(m_cadre.start() / max(len(norm), 1) * len(page.texte)), 0
+                for ligne in page.texte.split("\n"):
+                    if _CADRE_REGLEMENT.search(normaliser(ligne)):
+                        debut = pos
+                        break
+                    pos += len(ligne) + 1
             for m in _CHAPITRE.finditer(page.texte):
+                if m.start() < debut:
+                    continue
                 titre = m.group("t").strip(" .:-–")
                 if re.search(r"\d\s*(?:%|points?)\s*$", titre) or re.match(r"(?:article|lot|pages?|jours?|mois|semaines?|heures?|euros?|ans?|ml|m2|kg)\b", titre, re.I):
                     continue
                 numero = m.group("c") or m.group("n")
                 niveau = 1 if m.group("c") else numero.count(".") + 1
                 chapitres.append(ChapitreCadre(numero, titre, niveau, source(p, page.numero, page.texte, m.start(), m.end())))
+            if reglement and len(chapitres) >= 2:
+                return chapitres
         if len(chapitres) >= 2:
             return chapitres
     return []

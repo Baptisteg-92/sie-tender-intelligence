@@ -77,7 +77,9 @@ def analyser_dce(dce: str | Path, bibliotheque: Bibliotheque | None = None, llm:
     classer_avec_ia(c.pieces, llm, c.journal)
     etape(0.78, "Fiche de renseignement")
 
-    c.fiche, c.lots = construire_fiche(c.pieces, llm, c.journal)
+    # Les règles d'abord, sans IA : la lecture complète du dossier par l'IA vient ensuite, en un seul appel,
+    # et l'outil rapproche les deux lectures (voir ia_lecture.py).
+    c.fiche, c.lots = construire_fiche(c.pieces, None, c.journal)
     activites_des_lots(c.lots, c.pieces, c.fiche.objet.valeur)
     etape(0.86, "Exigences, critères et pièces à fournir")
     c.exigences = extraire_exigences(c.pieces)
@@ -95,6 +97,18 @@ def analyser_dce(dce: str | Path, bibliotheque: Bibliotheque | None = None, llm:
         pages_cadre = {(ch.source.fichier, ch.source.page) for ch in cadre}
         c.exigences = [e for e in c.exigences if (e.source.fichier, e.source.page) not in pages_cadre
                        or e.categorie.value in ("eliminatoire", "RSE")]
+    if not isinstance(llm, AucunLLM):
+        from dataclasses import asdict
+
+        from .ia_lecture import relire_analyse
+        etape(0.88, "Lecture du dossier par l'IA")
+        try:
+            bilan, cadre = relire_analyse(c, llm, cadre)
+            c.lecture_ia = asdict(bilan)
+        except Exception as e:   # l'IA ne doit jamais faire échouer l'analyse : les règles restent
+            c.lecture_ia = {"moteur": getattr(llm, "nom", "?"), "erreur": f"{type(e).__name__} : {str(e)[:300]}"}
+            c.journal.append(f"Lecture par l'IA ({getattr(llm, 'nom', '?')}) interrompue : {type(e).__name__} {str(e)[:300]}")
+        activites_des_lots(c.lots, c.pieces, c.fiche.objet.valeur)
     etape(0.93, "Trame du mémoire et recherche dans les archives")
     contexte = contexte_affaire(c.fiche.objet.valeur, c.lots)
     c.trame_memoire = construire_trame(c.criteres, bibliotheque, contexte, c.journal, cadre)
@@ -111,7 +125,8 @@ def analyser_affaire(affaire, bibliotheque: Bibliotheque | None = None, llm: Cli
     r = analyser_dce(affaire.dossier("dce"), bibliotheque, llm, types_manuels=affaire.c.types_manuels,
                      avancement=avancement)
     c = affaire.c
-    for champ in ("pieces", "fiche", "lots", "exigences", "criteres", "pieces_a_fournir", "trame_memoire", "cadre_reponse", "references"):
+    for champ in ("pieces", "fiche", "lots", "exigences", "criteres", "pieces_a_fournir", "trame_memoire", "cadre_reponse", "references",
+                  "lecture_ia"):
         setattr(c, champ, getattr(r, champ))
     c.journal = r.journal
     affaire.sauver()

@@ -65,7 +65,7 @@ class ClientLLM(Protocol):
     nom: str
     externe: bool
 
-    def json(self, consigne: str, contenu: str) -> dict[str, Any] | None: ...
+    def json(self, consigne: str, contenu: str, schema: dict | None = None, max_tokens: int = 4000) -> dict[str, Any] | None: ...
 
     def texte(self, consigne: str, contenu: str) -> Reponse: ...
 
@@ -76,8 +76,9 @@ class AucunLLM:
     nom = "aucun"
     externe = False
     contexte_max = 0
+    dernier_cout, derniere_erreur = 0.0, None
 
-    def json(self, consigne: str, contenu: str) -> dict[str, Any] | None:
+    def json(self, consigne: str, contenu: str, schema: dict | None = None, max_tokens: int = 4000) -> dict[str, Any] | None:
         return None
 
     def texte(self, consigne: str, contenu: str) -> Reponse:
@@ -135,8 +136,13 @@ class OllamaLLM:
         except Exception:
             return None
 
-    def json(self, consigne: str, contenu: str) -> dict[str, Any] | None:
+    dernier_cout, derniere_erreur = 0.0, None
+
+    def json(self, consigne: str, contenu: str, schema: dict | None = None, max_tokens: int = 4000) -> dict[str, Any] | None:
+        if schema:
+            consigne += "\nSchéma JSON attendu : " + json.dumps(schema, ensure_ascii=False)
         rep = self._chat(consigne, contenu, True)
+        self.derniere_erreur = None if rep else f"Ollama ({self.url}) n'a pas répondu."
         return _extraire_json(rep) if rep else None
 
     def texte(self, consigne: str, contenu: str) -> Reponse:
@@ -177,7 +183,9 @@ class AnthropicLLM:
         self.modele = modele or os.getenv("SIE_LLM_MODELE", "claude-opus-5-5")
         self.effort = os.getenv("SIE_LLM_EFFORT", "medium")
         self.nom = f"claude:{self.modele}"
-        self._fallback = True
+        self._fallback = "haiku" not in self.modele   # pas de relance côté serveur pour les modèles Haiku
+        self._format = True                           # sortie JSON garantie par un schéma ; coupé si la plateforme le refuse
+        self.dernier_cout, self.derniere_erreur = 0.0, None   # du dernier appel à json()
 
     def cout(self, usage: Any) -> float:
         entree, sortie = TARIFS.get(self.modele, (4.0, 20.0))
@@ -185,9 +193,12 @@ class AnthropicLLM:
         jetons_entree = u("input_tokens") + 1.25 * u("cache_creation_input_tokens") + 0.1 * u("cache_read_input_tokens")
         return (jetons_entree * entree + u("output_tokens") * sortie) / 1_000_000
 
-    def _appel(self, system: str, contenu: list[dict] | str, max_tokens: int = 16000) -> Any:
+    def _appel(self, system: str, contenu: list[dict] | str, max_tokens: int = 16000, schema: dict | None = None) -> Any:
+        sortie: dict = {"effort": self.effort}
+        if schema:
+            sortie["format"] = {"type": "json_schema", "schema": schema}
         args = dict(model=self.modele, max_tokens=max_tokens, system=system,
-                    output_config={"effort": self.effort}, messages=[{"role": "user", "content": contenu}])
+                    output_config=sortie, messages=[{"role": "user", "content": contenu}])
         if self._fallback:
             # En cas de refus du modèle, l'API relance la requête sur un autre modèle.
             try:
@@ -198,9 +209,17 @@ class AnthropicLLM:
                 self._fallback = False
         return self.client.messages.create(**args)
 
-    def _executer(self, system: str, contenu: list[dict] | str, max_tokens: int = 16000) -> tuple[Any, Reponse | None]:
+    def _executer(self, system: str, contenu: list[dict] | str, max_tokens: int = 16000,
+                  schema: dict | None = None) -> tuple[Any, Reponse | None]:
         try:
-            rep = self._appel(system, contenu, max_tokens)
+            try:
+                rep = self._appel(system, contenu, max_tokens, schema if self._format else None)
+            except Exception as e:
+                # Schéma refusé par la plateforme : même demande sans lui (la consigne impose déjà le JSON).
+                if not (schema and self._format and any(m in str(e).lower() for m in ("format", "schema", "output_config"))):
+                    raise
+                self._format = False
+                rep = self._appel(system, contenu, max_tokens)
         except Exception as e:
             nom = type(e).__name__
             msg = {"AuthenticationError": "clé API invalide ou absente (ANTHROPIC_API_KEY)",
@@ -217,11 +236,17 @@ class AnthropicLLM:
             return rep, Reponse("", cout_usd=self.cout(rep.usage), erreur="Claude a refusé de répondre à cette demande.")
         return rep, None
 
-    def json(self, consigne: str, contenu: str) -> dict[str, Any] | None:
-        rep, err = self._executer(consigne + "\nRéponds uniquement par un objet JSON valide.", contenu, 4000)
+    def json(self, consigne: str, contenu: str, schema: dict | None = None, max_tokens: int = 4000) -> dict[str, Any] | None:
+        rep, err = self._executer(consigne + "\nRéponds uniquement par un objet JSON valide.", contenu, max_tokens, schema)
+        self.dernier_cout = self.cout(rep.usage) if rep is not None else 0.0
+        self.derniere_erreur = err.erreur if err else None
         if err or rep is None:
             return None
-        return _extraire_json("".join(b.text for b in rep.content if getattr(b, "type", "") == "text"))
+        obj = _extraire_json("".join(b.text for b in rep.content if getattr(b, "type", "") == "text"))
+        if obj is None:
+            coupe = " (réponse interrompue, trop longue)" if getattr(rep, "stop_reason", None) == "max_tokens" else ""
+            self.derniere_erreur = f"réponse de Claude inexploitable{coupe}"
+        return obj
 
     def texte(self, consigne: str, contenu: str) -> Reponse:
         rep, err = self._executer(consigne, contenu)
@@ -277,6 +302,7 @@ class OpenAILLM:
         self.modele = modele or os.getenv("SIE_LLM_MODELE", "gpt-6.2-sol")
         self.effort = os.getenv("SIE_LLM_EFFORT", "medium")
         self.nom = f"openai:{self.modele}"
+        self.dernier_cout, self.derniere_erreur = 0.0, None   # du dernier appel à json()
 
     def cout(self, usage: Any) -> float:
         if usage is None:
@@ -308,11 +334,17 @@ class OpenAILLM:
                     return rep, Reponse("", cout_usd=self.cout(rep.usage), erreur="OpenAI a refusé de répondre à cette demande.")
         return rep, None
 
-    def json(self, consigne: str, contenu: str) -> dict[str, Any] | None:
-        rep, err = self._appel(consigne + "\nRéponds uniquement par un objet JSON valide.", contenu, None, 4000)
+    def json(self, consigne: str, contenu: str, schema: dict | None = None, max_tokens: int = 4000) -> dict[str, Any] | None:
+        rep, err = self._appel(consigne + "\nRéponds uniquement par un objet JSON valide.", contenu, schema, max_tokens)
+        self.dernier_cout = self.cout(getattr(rep, "usage", None)) if rep is not None else 0.0
+        self.derniere_erreur = err.erreur if err else None
         if err or rep is None:
             return None
-        return _extraire_json(getattr(rep, "output_text", "") or "")
+        obj = _extraire_json(getattr(rep, "output_text", "") or "")
+        if obj is None:
+            coupe = " (réponse interrompue, trop longue)" if getattr(rep, "status", "") == "incomplete" else ""
+            self.derniere_erreur = f"réponse d'OpenAI inexploitable{coupe}"
+        return obj
 
     def texte(self, consigne: str, contenu: str) -> Reponse:
         rep, err = self._appel(consigne, contenu, None)

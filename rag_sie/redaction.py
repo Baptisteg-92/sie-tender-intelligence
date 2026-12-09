@@ -61,6 +61,7 @@ class DemandeSection:
     type_ouvrage: str | None = None
     requete: str | None = None            # requête de recherche imposée, sinon déduite du titre
     k: int = MAX_PASSAGES
+    controler: bool = False               # relire le brouillon face au critère et aux exigences (un appel de plus à l'IA)
 
 
 @dataclass
@@ -84,6 +85,7 @@ class Brouillon:
     cout_usd: float = 0.0
     erreur: str | None = None
     avertissements: list[str] = field(default_factory=list)
+    controle: dict | None = None          # relecture du brouillon face au critère et aux exigences (voir controle.py)
 
     def dict(self) -> dict:
         return asdict(self)
@@ -116,7 +118,8 @@ def _question(d: DemandeSection) -> str:
 
 
 class Journal:
-    """journal_envois.jsonl : une ligne par demande de brouillon (le texte des passages n'y est pas recopié)."""
+    """journal_envois.jsonl : une ligne par envoi à l'IA (brouillon, tri des passages, contrôle du mémoire).
+    Le texte envoyé n'y est pas recopié."""
 
     def __init__(self, dossier: Path):
         self.fichier = Path(dossier) / "journal_envois.jsonl"
@@ -155,8 +158,12 @@ def rediger(d: DemandeSection, recherche: Recherche, redacteur: Redacteur, filtr
         info = {"bloc_id": b.id, "document_id": b.document_id, "fichier": b.fichier, "affaire": b.affaire, "annee": b.annee,
                 "page": b.page, "titres": b.chemin_titres, "texte": b.texte, "score": round(b.score, 5), "envoye": False,
                 "aussi_dans": b.aussi_dans}
+        if b.scores.get("tri_ia") is not None:
+            info["note_ia"] = b.scores["tri_ia"]
         if not b.envoyable:
             info["motif"] = "jamais transmis (prix ou document protégé)"
+        elif b.scores.get("tri_ia") == 0:
+            info["motif"] = "jugé hors sujet par l'IA au tri : non transmis à la rédaction"
         elif len(envoyes) < d.k and total + len(b.texte) <= MAX_CARACTERES:
             envoyes.append(b)
             total += len(b.texte)
@@ -176,7 +183,7 @@ def rediger(d: DemandeSection, recherche: Recherche, redacteur: Redacteur, filtr
         br.erreur = redacteur.rediger("", "", []).erreur
         return br
     rep = redacteur.rediger(CONSIGNE, _question(d), passages)
-    journal.ecrire(utilisateur=utilisateur, section=d.titre, moteur=redacteur.nom, externe=redacteur.externe,
+    journal.ecrire(utilisateur=utilisateur, usage="brouillon", section=d.titre, moteur=redacteur.nom, externe=redacteur.externe,
                    passages=[p.ref for p in passages], fichiers=sorted({b.fichier for b in envoyes}),
                    caracteres=sum(len(p.texte) for p in passages), cout_usd=round(rep.cout_usd, 4), erreur=rep.erreur)
     br.cout_usd = rep.cout_usd
@@ -195,4 +202,13 @@ def rediger(d: DemandeSection, recherche: Recherche, redacteur: Redacteur, filtr
         br.avertissements.append("Le brouillon ne cite aucun passage : à relire avec une attention particulière.")
     if non_verifiees:
         br.avertissements.append(f"{non_verifiees} extrait(s) cité(s) introuvable(s) mot pour mot dans les archives.")
+    if d.controler and (d.critere or d.exigences):
+        from .controle import Point, controler
+        points = ([Point(d.critere, "critere", d.ponderation)] if d.critere else []) + [Point(e, "exigence") for e in d.exigences]
+        ctl = controler(br.texte, points, redacteur, journal, utilisateur, d.objet_marche)
+        br.controle = ctl.dict()
+        br.cout_usd += ctl.cout_usd
+        manques = [c.point.texte for c in ctl.constats if c.statut == "absent"]
+        if manques:
+            br.avertissements.append("Relecture du brouillon : rien sur " + " ; ".join(f"« {m[:80]} »" for m in manques[:5]) + ".")
     return br
