@@ -24,6 +24,7 @@ import re
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 from .entrepot import BlocTrouve, Filtre
 from .recherche import Contexte, Recherche
@@ -96,6 +97,7 @@ class Brouillon:
     erreur: str | None = None
     avertissements: list[str] = field(default_factory=list)
     controle: dict | None = None          # relecture du brouillon face au critère et aux exigences (voir controle.py)
+    recherches: list[str] = field(default_factory=list)   # les recherches faites dans les archives pour cette section
 
     def dict(self) -> dict:
         return asdict(self)
@@ -105,12 +107,46 @@ def requete_section(d: DemandeSection) -> str:
     return d.requete or " ".join(x for x in [d.titre, d.critere or "", d.consigne, " ".join(d.exigences[:5])] if x)
 
 
-def requetes_section(d: DemandeSection) -> list[str]:
-    """La recherche pour la section entière, puis une par élément demandé par l'acheteur (s'il y en a au moins deux) :
-    une seule recherche ramène surtout des passages sur le sujet dominant et laisse les autres éléments sans source."""
-    if d.requete or len(d.exigences) < 2:
-        return [requete_section(d)]
-    return [requete_section(d)] + [f"{d.titre} : {e}" for e in d.exigences[:MAX_REQUETES - 1]]
+def requetes_section(d: DemandeSection, themes: list[str] = ()) -> list[str]:
+    """La recherche pour la section entière, puis une par élément demandé par l'acheteur (s'il y en a au moins deux),
+    à défaut une par sous-thème proposé par l'IA : une seule recherche ramène surtout des passages sur le sujet
+    dominant et laisse le reste sans source."""
+    if d.requete:
+        return [d.requete]
+    details = d.exigences if len(d.exigences) >= 2 else list(themes)
+    return [requete_section(d)] + [f"{d.titre} : {e}" for e in details[:MAX_REQUETES - 1]]
+
+
+CONSIGNE_THEMES = """Tu aides le bureau d'études d'une entreprise d'électricité (courants forts, courants faibles, SSI)
+à retrouver, dans ses anciens mémoires techniques, de quoi rédiger un chapitre d'un nouveau mémoire.
+Le titre du chapitre vient de l'acheteur et il est souvent très général. Donne 3 à 5 sous-thèmes concrets qu'un
+mémoire technique de travaux traite habituellement sous ce titre, chacun en 4 à 10 mots, formulé comme un titre de
+paragraphe d'un ancien mémoire. Ils servent uniquement de mots de recherche dans les archives : ne donne aucun fait,
+aucun chiffre, aucun nom."""
+SCHEMA_THEMES = {"type": "object", "additionalProperties": False, "required": ["themes"],
+                 "properties": {"themes": {"type": "array", "items": {"type": "string"}}}}
+
+
+def sous_themes(d: DemandeSection, redacteur, journal=None, utilisateur: str = "") -> tuple[list[str], float, str | None]:
+    """Sous-thèmes de recherche proposés par l'IA quand l'acheteur n'a rien détaillé (« Démarche environnementale » ->
+    tri des déchets, bruit, sensibilisation du personnel…). Essai à l'aveugle du 09/12/2026 : sans eux, ce chapitre
+    ne ramenait que des généralités alors que les archives contenaient le détail. Sans IA : aucun sous-thème."""
+    if d.requete or len(d.exigences) >= 2 or getattr(redacteur, "nom", "aucun") == "aucun" or not hasattr(redacteur, "structurer"):
+        return [], 0.0, None
+    contenu = "\n".join(x for x in [f"Titre du chapitre : {d.titre}", f"Critère de notation : {d.critere}" if d.critere else "",
+                                    f"Objet du marché : {d.objet_marche}" if d.objet_marche else "",
+                                    f"Élément demandé par l'acheteur : {d.exigences[0]}" if d.exigences else ""] if x)
+    try:
+        rep = redacteur.structurer(CONSIGNE_THEMES, contenu, SCHEMA_THEMES, max_tokens=2000, effort="low")
+    except Exception as e:
+        rep = SimpleNamespace(erreur=f"{type(e).__name__} {str(e)[:200]}", cout_usd=0.0, donnees=None)
+    if journal is not None:
+        journal.ecrire(utilisateur=utilisateur, usage="sous-thèmes de recherche", section=d.titre, moteur=redacteur.nom,
+                       externe=getattr(redacteur, "externe", False), passages=[], fichiers=[], caracteres=len(contenu),
+                       cout_usd=round(rep.cout_usd or 0.0, 4), erreur=rep.erreur)
+    themes = (rep.donnees or {}).get("themes") if not rep.erreur and isinstance(rep.donnees, dict) else None
+    propres = [re.sub(r"\s+", " ", str(t)).strip()[:120] for t in themes or [] if str(t).strip()]
+    return propres[:MAX_REQUETES - 1], float(rep.cout_usd or 0.0), rep.erreur
 
 
 def _empreinte(texte: str) -> str:
@@ -198,10 +234,13 @@ def rediger(d: DemandeSection, recherche: Recherche, redacteur: Redacteur, filtr
             utilisateur: str = "") -> Brouillon:
     contexte = Contexte(activites=d.activites, type_ouvrage=d.type_ouvrage, texte=d.objet_marche)
     filtre.types = filtre.types or ["memoire", "reference"]
-    requetes = requetes_section(d)
+    themes, cout_themes, panne_themes = sous_themes(d, getattr(recherche.reclasseur, "redacteur", None) or redacteur, journal, utilisateur)
+    requetes = requetes_section(d, themes)
     trouves = _reunir([recherche.chercher(q, filtre, k=max(d.k, 1) + 4, contexte=contexte) for q in requetes])
     maxi = d.k if len(requetes) == 1 else max(d.k, min(MAX_PASSAGES_ELARGI, d.k + 2 * (len(requetes) - 1)))
-    br = Brouillon(titre=d.titre, moteur=redacteur.nom)
+    br = Brouillon(titre=d.titre, moteur=redacteur.nom, recherches=requetes, cout_usd=cout_themes)
+    if panne_themes:
+        br.avertissements.append(f"Sous-thèmes de recherche non proposés par l'IA ({panne_themes[:120]}) : une seule recherche faite.")
     envoyes: list[BlocTrouve] = []
     total = 0
     sections_vues: set = set()
@@ -248,7 +287,7 @@ def rediger(d: DemandeSection, recherche: Recherche, redacteur: Redacteur, filtr
     journal.ecrire(utilisateur=utilisateur, usage="brouillon", section=d.titre, moteur=redacteur.nom, externe=redacteur.externe,
                    passages=[p.ref for p in passages], fichiers=sorted({b.fichier for b in envoyes}),
                    caracteres=sum(len(p.texte) for p in passages), cout_usd=round(rep.cout_usd, 4), erreur=rep.erreur)
-    br.cout_usd = rep.cout_usd
+    br.cout_usd += rep.cout_usd
     if rep.erreur:
         br.statut, br.erreur = "erreur", rep.erreur
         return br

@@ -734,7 +734,7 @@ def test_brouillon_relu_face_aux_exigences(moteur):
     br = rediger(d, moteur.recherche, Tout(), Filtre(utilisateur=BE), moteur.journal, BE.login)
     assert [c["statut"] for c in br.controle["constats"]] == ["couvert", "absent"]
     assert any("Relecture du brouillon" in a and "résidents" in a for a in br.avertissements)
-    assert br.cout_usd == pytest.approx(0.032)
+    assert br.cout_usd == pytest.approx(0.052)      # sous-thèmes de recherche, brouillon, relecture
 
 
 def test_service_controle(moteur):
@@ -902,3 +902,32 @@ def test_chapitre_transmis_une_seule_fois(tmp_path):
         assert br.citations[0].verifiee
     finally:
         m.fermer()
+
+
+def test_sous_themes_proposes_par_l_ia(moteur):
+    """Titre général et rien de détaillé par l'acheteur : l'IA propose des sous-thèmes, qui ne servent qu'à chercher."""
+    from rag_sie.redaction import sous_themes
+
+    class Faux(FauxRedacteur):
+        def __init__(self, donnees=None, erreur=None):
+            super().__init__()
+            self.donnees, self.erreur, self.demandes = donnees, erreur, []
+
+        def structurer(self, consigne, contenu, schema, max_tokens=8000, effort=None):
+            self.demandes.append(contenu)
+            return Reponse("", cout_usd=0.001, erreur=self.erreur, donnees=self.donnees)
+
+    faux = Faux({"themes": ["Tri et gestion des déchets de chantier", "  Réduction du bruit  ", ""]})
+    d = DemandeSection("Démarche environnementale et sociétale", critere="Valeur technique", objet_marche="Réaménagement de bureaux")
+    br = rediger(d, moteur.recherche, faux, Filtre(utilisateur=BE), moteur.journal, BE.login)
+    assert br.recherches[1:] == ["Démarche environnementale et sociétale : Tri et gestion des déchets de chantier",
+                                 "Démarche environnementale et sociétale : Réduction du bruit"]
+    assert "Réaménagement de bureaux" in faux.demandes[0] and br.cout_usd == pytest.approx(0.013)
+    assert [x["usage"] for x in moteur.journal.lire()[-2:]] == ["sous-thèmes de recherche", "brouillon"]
+    assert "Tri et gestion" not in faux.recu[0].titre                             # jamais présentés à l'IA comme une source
+    # l'acheteur a détaillé, ou l'IA est en panne : pas de sous-thème, la rédaction continue
+    assert sous_themes(DemandeSection("Site occupé", exigences=["a", "b"]), faux) == ([], 0.0, None)
+    panne = Faux(erreur="indisponible")
+    br = rediger(d, moteur.recherche, panne, Filtre(utilisateur=BE), moteur.journal, BE.login)
+    assert len(br.recherches) == 1 and br.statut == "propose" and any("Sous-thèmes" in x for x in br.avertissements)
+    assert sous_themes(d, AucunRedacteur()) == ([], 0.0, None)
