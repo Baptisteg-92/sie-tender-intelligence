@@ -153,7 +153,8 @@ def rediger(d: DemandeSection, recherche: Recherche, redacteur: Redacteur, filtr
     total = 0
     for b in trouves:
         info = {"bloc_id": b.id, "document_id": b.document_id, "fichier": b.fichier, "affaire": b.affaire, "annee": b.annee,
-                "page": b.page, "titres": b.chemin_titres, "texte": b.texte, "score": round(b.score, 5), "envoye": False}
+                "page": b.page, "titres": b.chemin_titres, "texte": b.texte, "score": round(b.score, 5), "envoye": False,
+                "aussi_dans": b.aussi_dans}
         if not b.envoyable:
             info["motif"] = "jamais transmis (prix ou document protégé)"
         elif len(envoyes) < d.k and total + len(b.texte) <= MAX_CARACTERES:

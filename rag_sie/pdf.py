@@ -66,35 +66,79 @@ def _texte_page(page) -> str:
         tp.close()
 
 
+def _tesseract() -> str | None:
+    exe = shutil.which("tesseract")
+    if exe:
+        return exe
+    for p in (r"C:\Program Files\Tesseract-OCR\tesseract.exe", r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe"):
+        if Path(p).exists():
+            return p
+    return None
+
+
+_OCR_PRET: bool | None = None
+
+
+def ocr_disponible() -> bool:
+    """Tesseract est installé avec la langue française (et l'OCR n'est pas coupé par SIE_RAG_OCR=0).
+    Le dossier des langues peut être désigné par la variable TESSDATA_PREFIX, que Tesseract lit lui-même."""
+    global _OCR_PRET
+    if os.getenv("SIE_RAG_OCR", "1") == "0":
+        return False
+    if _OCR_PRET is None:
+        exe = _tesseract()
+        try:
+            r = subprocess.run([exe, "--list-langs"], capture_output=True, text=True, timeout=30) if exe else None
+            _OCR_PRET = bool(r) and "fra" in (r.stdout + r.stderr).split()
+        except (OSError, subprocess.SubprocessError):
+            _OCR_PRET = False
+    return _OCR_PRET
+
+
 def _ocr(page) -> str | None:
-    if shutil.which("tesseract") is None or os.getenv("SIE_RAG_OCR", "1") == "0":  # SIE_RAG_OCR=0 : essai rapide sans OCR
+    """Texte de la page par OCR. None si l'OCR n'est pas disponible, « "" » si la page n'a rien donné."""
+    if not ocr_disponible():
         return None
     try:
         image = page.render(scale=300 / 72).to_pil()
         with tempfile.TemporaryDirectory() as d:
             png = Path(d) / "page.png"
             image.save(png)
-            r = subprocess.run(["tesseract", str(png), "stdout", "-l", "fra"], capture_output=True, text=True, timeout=300)
-        return r.stdout if r.returncode == 0 else None
+            r = subprocess.run([_tesseract(), str(png), "stdout", "-l", "fra"], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=180)
+        return r.stdout if r.returncode == 0 else ""
     except Exception:
-        return None
+        return ""
+
+
+def _pages_ocr_max() -> int:
+    """SIE_RAG_OCR_PAGES_MAX : nombre de pages scannées lues par document (0 = toutes, réglage par défaut).
+    Utile pour un essai sur un poste : l'OCR prend plusieurs secondes par page."""
+    try:
+        return max(0, int(os.getenv("SIE_RAG_OCR_PAGES_MAX", "0")))
+    except ValueError:
+        return 0
 
 
 def _par_pdfium(chemin: Path) -> tuple[list[tuple[int, str, bool]], str | None]:
     import pypdfium2 as pdfium
 
-    pages, remarque = [], None
+    pages, remarque, lues_ocr, limite = [], None, 0, _pages_ocr_max()
     pdf = pdfium.PdfDocument(str(chemin))
     try:
         for i in range(len(pdf)):
             page = pdf[i]
             texte, ocr = _texte_page(page), False
             if len(texte.strip()) < 20:
-                lu = _ocr(page)
-                if lu is None:
-                    remarque = "Pages scannées sans texte : OCR non disponible (installer Tesseract avec la langue fra)."
-                elif lu.strip():
-                    texte, ocr = lu, True
+                if limite and lues_ocr >= limite:
+                    remarque = f"OCR limité aux {limite} premières pages scannées (SIE_RAG_OCR_PAGES_MAX)."
+                else:
+                    lu = _ocr(page)
+                    lues_ocr += 1
+                    if lu is None:
+                        remarque = "Pages scannées sans texte : OCR non disponible (installer Tesseract avec la langue fra)."
+                    elif lu.strip():
+                        texte, ocr = lu, True
             pages.append((i + 1, texte, ocr))
             page.close()
     finally:

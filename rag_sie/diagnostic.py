@@ -4,7 +4,8 @@
 
 Le rapport ne contient que des comptes (documents lus, illisibles, scannés, exclus, par type, par année,
 par extension), les remarques de lecture regroupées, le résultat d'un appel de test à l'IA (texte
-inventé, aucune archive envoyée) et les scores du jeu de questions. Aucun extrait de document.
+inventé, aucune archive envoyée), les scores du jeu de questions et un contrôle par affaire (noms de dossiers
+et motifs de noms de fichiers uniquement). Aucun extrait de document.
 La personne qui lance l'essai relit le rapport avant de le transmettre.
 """
 from __future__ import annotations
@@ -66,6 +67,32 @@ def _test_ia() -> str:
     return f"OK ({r.nom}, {duree:.0f} s, coût {rep.cout_usd:.4f} $, {len(rep.texte)} caractères reçus)"
 
 
+def _controle_affaires(docs: list[tuple]) -> list[str]:
+    """Ce qui échappe aux règles de classement : sert à repérer, sur de nouvelles archives, les rangements
+    que l'outil ne reconnaît pas (pas de mémoire trouvé, année inconnue, beaucoup de fichiers « autre »)."""
+    lus = [d for d in docs if not d[4]]
+    par_affaire: dict[str, list[tuple]] = {}
+    for d in lus:
+        par_affaire.setdefault(d[6] or "(sans dossier)", []).append(d)
+    sans_memoire = sorted(a for a, ds in par_affaire.items() if not any(d[1] == "memoire" and not d[5] for d in ds))
+    memoire_illisible = sorted(a for a, ds in par_affaire.items()
+                               if a in sans_memoire and any(d[1] == "memoire" for d in ds))
+    sans_annee = sorted(a for a, ds in par_affaire.items() if all(d[2] is None for d in ds))
+    autres = [d for d in lus if d[1] == "autre"]
+    lignes = ["Contrôle par affaire (à regarder en premier sur de nouvelles archives) :",
+              f"  Affaires : {len(par_affaire)}  |  sans mémoire lisible reconnu : {len(sans_memoire)}  |  sans année : {len(sans_annee)}"]
+    for titre, noms in (("sans mémoire lisible reconnu", sans_memoire), ("  dont mémoire trouvé mais illisible (scan, ancien format)", memoire_illisible),
+                        ("sans année", sans_annee)):
+        if noms:
+            lignes.append(f"  {titre} : " + " ; ".join(n[:50] for n in noms[:15]) + (" ; …" if len(noms) > 15 else ""))
+    if lus:
+        lignes.append(f"  Fichiers classés « autre » : {len(autres)} sur {len(lus)} ({100 * len(autres) // len(lus)} %)")
+    motifs = Counter(re.sub(r"[0-9]+", "N", re.sub(r"\.[a-z0-9]+$", "", Path(d[0]).name.lower()))[:40] for d in autres)
+    if motifs:
+        lignes.append("  Noms les plus fréquents parmi « autre » : " + ", ".join(f"{m} ({n})" for m, n in motifs.most_common(10)))
+    return lignes
+
+
 def rapport(m: Moteur, jeu: str | None = None, k: int = 5) -> str:
     docs = _documents(m)
     lus = [d for d in docs if not d[4]]
@@ -80,10 +107,15 @@ def rapport(m: Moteur, jeu: str | None = None, k: int = 5) -> str:
     lignes.append("Par extension : " + ", ".join(f"{e} {n}" for e, n in Counter(Path(d[0]).suffix.lower() for d in docs).most_common()))
     lignes.append("Exclusions : " + (", ".join(f"{re.sub(r'[0-9]+', 'N', x)[:60]} {n}" for x, n in Counter(d[4] for d in docs if d[4]).most_common(8)) or "aucune"))
     lignes.append("Remarques de lecture : " + (", ".join(f"{re.sub(r'[0-9]+', 'N', x)[:80]} {n}" for x, n in Counter(d[5] for d in lus if d[5]).most_common(8)) or "aucune"))
+    from .lecture import conversion_disponible
+    from .pdf import ocr_disponible
+    lignes.append(f"Outils de lecture : OCR en français {'disponible' if ocr_disponible() else 'ABSENT'}, "
+                  f"LibreOffice {'disponible' if conversion_disponible() else 'ABSENT'}")
     synchro = m.etat_synchro.lire()
-    dernier = (synchro.get("derniers") or [{}])[-1] if isinstance(synchro.get("derniers"), list) else {}
-    if dernier:
-        lignes.append(f"Dernière synchronisation : {dernier.get('statut')} — {str(dernier.get('message'))[:200]}")
+    cr = synchro.get("compte_rendu") or {}
+    if cr:
+        lignes.append(f"Dernière synchronisation : {cr.get('statut')} — {str(cr.get('message'))[:300]}")
+    lignes += [""] + _controle_affaires(docs)
     lignes += ["", f"Appel de test à l'IA : {_test_ia()}", ""]
     if jeu:
         from .evaluation import evaluer, tableau
@@ -93,9 +125,13 @@ def rapport(m: Moteur, jeu: str | None = None, k: int = 5) -> str:
         else:
             r = evaluer(m.recherche, questions, k=k)
             lignes += ["Qualité de la recherche :", tableau(r), "",
-                       "Rang du premier bon document par question (mode hybride, « - » = absent des " + str(k) + " premiers) :"]
-            for i, d in enumerate(r["modes"]["hybride"]["details"], 1):
-                lignes.append(f"  Q{i:02d} : {d['rang'] or '-'}")
+                       f"Rang du premier bon document par question (« - » = absent des {k} premiers). Un bon document compte",
+                       "aussi quand son paragraphe est montré depuis une affaire plus récente qui le reprend mot pour mot.",
+                       f"  {'':4s} {'mots':>5s} {'sens':>5s} {'hybride':>8s}"]
+            modes = r["modes"]
+            for i in range(len(questions)):
+                rang = lambda mode: str(modes[mode]["details"][i]["rang"] or "-")  # noqa: E731
+                lignes.append(f"  Q{i + 1:02d}  {rang('mots'):>5s} {rang('sens'):>5s} {rang('hybride'):>8s}")
             connus = {d[6] for d in docs} | {d[0].replace('\\', '/') for d in docs}
             manquants = sorted({p for q in questions for p in q["pertinents"]
                                 if not any(c == p or c.startswith(p.rstrip('/') + '/') for c in connus)})

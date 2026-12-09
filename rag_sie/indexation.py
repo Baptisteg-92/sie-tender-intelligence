@@ -32,8 +32,9 @@ from .droits import LecteurDroits, normaliser_comptes
 from .encodeurs import Encodeur
 from .entrepot import DocumentRAG
 from .exclusions import envoyable, raison_contenu, raison_exclusion
-from .lecture import lire
+from .lecture import conversion_disponible, lire
 from .metadonnees import metadonnees
+from .pdf import ocr_disponible
 from .texte import normaliser
 
 IGNORES = {"thumbs.db", "desktop.ini", "affaire.json", "_droits.json"}
@@ -57,13 +58,19 @@ class CompteRendu:
     exclus: int = 0
     illisibles: int = 0
     blocs_ajoutes: int = 0
+    relus: int = 0             # fichiers restés illisibles faute d'outil, relus parce que l'outil est maintenant installé
+    lecture_s: float = 0.0     # temps passé à lire les fichiers (OCR compris)
+    vecteurs_s: float = 0.0    # temps passé à calculer les vecteurs (recherche par le sens)
     erreurs: list[str] = field(default_factory=list)
     message: str = ""
 
     def resume(self) -> str:
         return (f"{self.vus} fichiers vus : {self.ajoutes} ajouté(s), {self.modifies} modifié(s), {self.deplaces} déplacé(s), "
                 f"{self.supprimes} supprimé(s), {self.droits_modifies} changement(s) de droits, {self.exclus} écarté(s), "
-                f"{self.illisibles} illisible(s), {len(self.erreurs)} erreur(s).")
+                f"{self.illisibles} illisible(s), {len(self.erreurs)} erreur(s)."
+                + (f" {self.relus} fichier(s) relu(s) grâce à un outil nouvellement installé." if self.relus else "")
+                + (f" {self.blocs_ajoutes} passages ajoutés ; lecture {self.lecture_s / 60:.0f} min, "
+                   f"vecteurs {self.vecteurs_s / 60:.0f} min." if self.blocs_ajoutes else ""))
 
 
 # --- État partagé avec l'interface ------------------------------------------------------
@@ -277,9 +284,18 @@ class Indexeur:
             self.etat.rendre()
         return cr
 
+    @staticmethod
+    def _a_relire(connu: DocumentRAG) -> bool:
+        """Un fichier resté sans texte faute d'outil (OCR, LibreOffice) est relu dès que l'outil est installé."""
+        r = connu.remarque or ""
+        return ("OCR non disponible" in r and ocr_disponible()) or ("LibreOffice absent" in r and conversion_disponible())
+
     def _traiter(self, racine, rel, p, connus, par_empreinte, disparus, forcer, rafraichir_droits, cr) -> None:
         connu = connus.get(rel)
         st = p.stat()
+        if connu and not forcer and not connu.exclu and self._a_relire(connu):
+            forcer = True
+            cr.relus += 1
         if connu and not forcer and connu.taille == st.st_size and connu.mtime == int(st.st_mtime):
             cr.inchanges += 1
             if rafraichir_droits and not connu.exclu:
@@ -304,8 +320,12 @@ class Indexeur:
             disparus.discard(ancien)
             cr.deplaces += 1
             return
+        t = time.time()
         doc, secs, bl = self._document(racine, rel, p, st, sha)
+        cr.lecture_s += time.time() - t
+        t = time.time()
         vecteurs = self._vecteurs(bl)
+        cr.vecteurs_s += time.time() - t
         self.entrepot.enregistrer(doc, secs, bl, vecteurs)
         if doc.exclu:
             cr.exclus += 1
