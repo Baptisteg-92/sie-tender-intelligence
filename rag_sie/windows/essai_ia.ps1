@@ -8,6 +8,9 @@
 #   3. qualité de la recherche avec et sans tri des passages par l'IA, pour un modèle rapide et pour le modèle
 #      principal (rapport_tri.txt) ;
 #   4. un brouillon de section rédigé après tri, puis relu face aux exigences (brouillon_trie_relu.txt).
+# Avec -Aveugle (LANCER_ESSAI_AVEUGLE.bat), une seule chose : rejouer un appel d'offres passé. Le mémoire rendu à
+# l'époque est caché à l'outil, qui rédige les chapitres à partir des autres affaires ; le brouillon est ensuite
+# comparé au mémoire réellement rendu (aveugle_*.txt).
 # Ce qui est envoyé à l'IA : des pages des dossiers de consultation, le texte des mémoires contrôlés, et des
 # passages d'anciens mémoires. Jamais de prix ni de plan. Chaque envoi est inscrit dans journal_envois.jsonl.
 
@@ -18,7 +21,9 @@ param(
     [string]$FichierCle = "",
     [string]$FichierCleAnthropic = "",
     [string]$Sortie = "",
-    [string]$Affaires = ""
+    [string]$Affaires = "",
+    [string]$Analyses = "",
+    [switch]$Aveugle
 )
 
 $ErrorActionPreference = "Stop"
@@ -32,10 +37,10 @@ foreach ($base in @($env:LOCALAPPDATA, $env:TEMP, $env:USERPROFILE)) {
 }
 if (-not $racine) { throw "Environnement introuvable : lancer d'abord LANCER_ESSAI.bat, qui l'installe." }
 $py = Join-Path $racine ".venv\Scripts\python.exe"
-if (-not $Sortie) { $Sortie = Join-Path $racine "resultats_ia" }
+if (-not $Sortie) { $Sortie = Join-Path $racine $(if ($Aveugle) { "resultats_aveugle" } else { "resultats_ia" }) }
 New-Item -ItemType Directory -Force -Path $Sortie | Out-Null
 
-Write-Host "1/5 Préparation"
+Write-Host $(if ($Aveugle) { "1/2 Préparation" } else { "1/5 Préparation" })
 & $py -m pip install --quiet "rank-bm25>=0.2.2" "pydantic>=2.6" "xlrd>=2.0"
 foreach ($p in @("$env:ProgramFiles\Tesseract-OCR", "${env:ProgramFiles(x86)}\Tesseract-OCR", "$env:LOCALAPPDATA\Programs\Tesseract-OCR")) {
     if (Test-Path (Join-Path $p "tesseract.exe")) { $env:PATH = "$p;$env:PATH"; break }
@@ -68,6 +73,16 @@ Write-Host "   IA : $ia"
 $ErrorActionPreference = "Continue"
 try {
     Push-Location $racine
+    if ($Aveugle) {
+        Write-Host "2/2 Essai à l'aveugle : lecture du dossier, rédaction sans le mémoire de l'affaire, comparaison (10 à 20 minutes)"
+        $arguments = @((Join-Path $code "rag_sie\windows\essai_aveugle.py"), "--dce", $Dce, "--archives", $Echantillon, "--sortie", $Sortie)
+        if ($Affaires) { $arguments += @("--affaires", $Affaires) }
+        if ($Analyses -and (Test-Path $Analyses)) { $arguments += @("--analyses", $Analyses) }
+        & $py @arguments
+        Write-Host ""
+        Write-Host "Terminé. Résultats dans : $Sortie"
+        return
+    }
     Write-Host "2/5 Lecture des dossiers de consultation et contrôle des mémoires (plusieurs minutes par dossier)"
     if (Test-Path $Dce) {
         $arguments = @((Join-Path $code "rag_sie\windows\essai_ia.py"), "--dce", $Dce, "--archives", $Echantillon, "--sortie", $Sortie)

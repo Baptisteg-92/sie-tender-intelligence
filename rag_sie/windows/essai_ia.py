@@ -208,6 +208,8 @@ def main(argv=None, llm=None, redacteur=None) -> int:
         try:
             texte, c = essai_lecture(nom, _sous_dossier(Path(args.dce), nom, r"dce") or Path(args.dce) / nom, llm)
             total += float((c.lecture_ia or {}).get("cout_usd") or 0)
+            if c.lecture_ia and not c.lecture_ia.get("erreur"):     # gardée pour l'essai à l'aveugle, qui ne la repaie pas
+                (sortie / f"analyse_{cle}.json").write_text(c.model_dump_json(), encoding="utf-8")
         except Exception:
             texte = f"AFFAIRE : {nom}\nERREUR pendant la lecture :\n{traceback.format_exc()}"
         (sortie / f"lecture_{cle}.txt").write_text(texte, encoding="utf-8")
