@@ -119,7 +119,7 @@ def _essais_tri(m: Moteur, questions: list[dict], k: int) -> list[tuple[str, dic
     from .tri import ReclasseurIA
 
     choix = [x.strip() for x in os.getenv("SIE_RAG_TRI_ESSAI", "").split(";") if x.strip()]
-    if not choix and m.config.reclasseur.lower() == "ia":
+    if not choix and (m.config.reclasseur.lower() == "ia" or (m.config.reclasseur.lower() == "auto" and m.reclasseur is not None)):
         choix = [""]
     out = []
     for c in choix:

@@ -235,3 +235,104 @@ def test_claude_json_avec_schema_puis_sans(monkeypatch):
     assert llm.json("Lis.", "pages", schema={"type": "object"}, max_tokens=16000) == {"champs": []}
     assert appels[0]["output_config"]["format"]["type"] == "json_schema" and "format" not in appels[1]["output_config"]
     assert appels[1]["max_tokens"] == 16000 and llm.dernier_cout > 0 and llm.derniere_erreur is None
+
+
+def test_lots_de_sie_envoyes_avant_les_autres_et_pieces_coupees_signalees():
+    """Essai réel du 09/12/2026 (ENS-PSL) : le cahier technique du lot électricité, celui de SIE, n'était pas parti
+    vers l'IA parce que celui du lot aménagement avait rempli le plafond."""
+    from sie_tender.ia_lecture import pages_a_lire, pages_laissees
+    from sie_tender.models import Lot, Page, Piece, TypePiece
+
+    def piece(nom, type_, lot, pages=3, taille=1000):
+        return Piece(fichier=nom, type=type_, lot=lot, lisible=True, nb_pages=pages,
+                     pages=[Page(numero=i + 1, texte=f"{nom} page {i + 1} " + "x" * taille) for i in range(pages)])
+
+    pieces = [piece("04_Lot_1_CCTP.pdf", TypePiece.CCTP, "1", pages=6), piece("04_Lot_2_CCTP.pdf", TypePiece.CCTP, "2", pages=4),
+              piece("00_RC.pdf", TypePiece.RC, None, pages=2), piece("diagnostic plomb.pdf", TypePiece.ANNEXE, None, pages=2)]
+    lots = [Lot(numero="1", intitule="Aménagement"), Lot(numero="2", intitule="Electricité / CVC", activites=["CFO"])]
+    pages = pages_a_lire(pieces, 9_500, lots)
+    ordre = list(dict.fromkeys(p.fichier for p in pages))
+    assert ordre[:3] == ["00_RC.pdf", "04_Lot_2_CCTP.pdf", "diagnostic plomb.pdf"]
+    laissees = pages_laissees(pieces, pages)
+    assert len(laissees) == 1 and laissees[0].startswith("04_Lot_1_CCTP.pdf (1 page(s) sur 6)")
+    # Sans lot identifié comme métier de SIE, aucun lot n'est relégué.
+    sans = pages_a_lire(pieces, 9_500, [Lot(numero="1", intitule="A"), Lot(numero="2", intitule="B")])
+    assert list(dict.fromkeys(p.fichier for p in sans))[1] == "04_Lot_1_CCTP.pdf"
+
+
+def test_plafond_de_lecture_reglable(monkeypatch):
+    from sie_tender.ia_lecture import plafond_lecture
+
+    class Moteur:
+        contexte_max = 400_000
+        lecture_max = 900_000
+
+    class Petit:
+        contexte_max = 24_000
+
+    assert plafond_lecture(Moteur()) == 900_000 and plafond_lecture(Petit()) == 21_600
+    monkeypatch.setenv("SIE_LECTURE_MAX_CAR", "500000")
+    assert plafond_lecture(Moteur()) == 500_000
+
+
+def test_reponse_coupee_recuperee():
+    """Essai réel du 09/12/2026 (école Planchat) : la réponse de l'IA, trop longue, a été coupée et toute la lecture
+    perdue alors qu'elle était payée. On garde désormais tout ce qui est complet."""
+    import json
+
+    from sie_tender.llm import _reparer_json
+
+    complet = {"champs": [{"nom": "objet", "valeur": "Modernisation du SSI, école \"Planchat\" {lot 1}", "page": 4, "extrait": "a, b"}],
+               "lots": [{"numero": "1", "intitule": "Lot unique"}],
+               "vigilances": [{"categorie": "penalite", "resume": "500 € par jour"}, {"categorie": "planning", "resume": "45 jours"}],
+               "remarques": ["Visite conseillée, pas obligatoire"]}
+    texte = json.dumps(complet, ensure_ascii=False)
+    recupere = _reparer_json(texte[:texte.index("45 jours")])
+    assert recupere["champs"] == complet["champs"] and recupere["lots"] == complet["lots"]
+    assert recupere["vigilances"][0] == complet["vigilances"][0] and "remarques" not in recupere
+    # Le dernier élément, coupé, reste incomplet : sans extrait vérifiable, la relecture l'écarte d'elle-même.
+    assert recupere["vigilances"][1:] in ([], [{"categorie": "planning"}])
+    # Quelle que soit la coupure, le résultat est un objet lisible, jamais plus riche que l'original, ou rien.
+    for i in range(1, len(texte)):
+        obj = _reparer_json(texte[:i])
+        assert obj is None or (isinstance(obj, dict) and set(obj) <= set(complet))
+    assert _reparer_json("pas de json") is None
+
+
+def test_lecture_longue_en_continu_et_reponse_coupee_signalee(monkeypatch):
+    from types import SimpleNamespace
+
+    from sie_tender.llm import AnthropicLLM
+
+    monkeypatch.setenv("SIE_LLM_EXTERNE_AUTORISE", "oui")
+    appels = []
+
+    class Flux:
+        def __init__(self, rep):
+            self.rep = rep
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def get_final_message(self):
+            return self.rep
+
+    class Messages:
+        def create(self, **kw):
+            appels.append("create")
+            return SimpleNamespace(content=[SimpleNamespace(type="text", text='{"a": 1}')], stop_reason="end_turn", usage=None)
+
+        def stream(self, **kw):
+            appels.append(("stream", kw["max_tokens"]))
+            return Flux(SimpleNamespace(content=[SimpleNamespace(type="text", text='{"lots": [{"numero": "1"}, {"numero": "2"')],
+                                        stop_reason="max_tokens", usage=None))
+
+    llm = AnthropicLLM(client=SimpleNamespace(messages=Messages()))
+    llm._fallback = False
+    monkeypatch.setattr(llm, "cout", lambda usage: 0.0)
+    assert llm.json("consigne", "contenu", max_tokens=4000) == {"a": 1} and appels == ["create"]
+    assert llm.json("consigne", "contenu", max_tokens=40000) == {"lots": [{"numero": "1"}]}
+    assert appels[-1] == ("stream", 40000) and llm.reponse_coupee is True

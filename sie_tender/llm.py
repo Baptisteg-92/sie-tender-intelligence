@@ -99,6 +99,42 @@ def _extraire_json(texte: str) -> dict[str, Any] | None:
     return obj if isinstance(obj, dict) else None
 
 
+def _reparer_json(texte: str) -> dict[str, Any] | None:
+    """Objet JSON coupé avant la fin (réponse trop longue) : on garde tout ce qui est complet. Le texte est coupé
+    à la dernière virgule placée hors d'une chaîne, puis les crochets et accolades encore ouverts sont refermés."""
+    debut = texte.find("{")
+    if debut < 0:
+        return None
+    texte = texte[debut:]
+    pile: list[str] = []
+    coupes: list[tuple[int, str]] = []     # (position d'une virgule, fermetures à ajouter si l'on coupe là)
+    dans_chaine = echappe = False
+    for i, c in enumerate(texte):
+        if dans_chaine:
+            if echappe:
+                echappe = False
+            elif c == "\\":
+                echappe = True
+            elif c == '"':
+                dans_chaine = False
+        elif c == '"':
+            dans_chaine = True
+        elif c in "{[":
+            pile.append("}" if c == "{" else "]")
+        elif c in "}]":
+            if pile:
+                pile.pop()
+        elif c == "," and pile:
+            coupes.append((i, "".join(reversed(pile))))
+    for position, fermetures in reversed(coupes[-50:]):
+        try:
+            obj = json.loads(texte[:position] + fermetures)
+        except json.JSONDecodeError:
+            continue
+        return obj if isinstance(obj, dict) else None
+    return None
+
+
 CONSIGNE_CITATIONS_JSON = """
 Les pages sont numérotées [n]. Réponds uniquement par un objet JSON :
 {"reponse": "texte de la réponse", "citations": [{"page": n, "extrait": "citation exacte, 8 à 30 mots"}]}
@@ -166,6 +202,7 @@ class OllamaLLM:
 class AnthropicLLM:
     externe = True
     contexte_max = 400_000  # caractères, environ 100 000 jetons
+    lecture_max = 900_000   # relecture du dossier entier : environ 250 000 jetons, le modèle en accepte 1 million
 
     def __init__(self, modele: str | None = None, client: Any = None):
         if not externe_autorise():
@@ -199,7 +236,7 @@ class AnthropicLLM:
             sortie["format"] = {"type": "json_schema", "schema": schema}
         args = dict(model=self.modele, max_tokens=max_tokens, system=system,
                     output_config=sortie, messages=[{"role": "user", "content": contenu}])
-        if self._fallback:
+        if self._fallback and max_tokens <= 16000:
             # En cas de refus du modèle, l'API relance la requête sur un autre modèle.
             try:
                 return self.client.beta.messages.create(betas=["server-side-fallback-2026-07-01"], fallbacks="default", **args)
@@ -207,6 +244,15 @@ class AnthropicLLM:
                 if "fallback" not in str(e).lower():
                     raise
                 self._fallback = False
+        if max_tokens > 16000 and hasattr(self.client.messages, "stream"):
+            # Longue réponse : en continu, sinon la bibliothèque refuse la demande (risque de coupure au bout de 10 min).
+            try:
+                with self.client.messages.stream(**args) as flux:
+                    return flux.get_final_message()
+            except Exception:
+                # Envoi en continu impossible (bibliothèque ancienne, coupure réseau) : demande ordinaire, réponse
+                # plus courte. Une vraie erreur (clé, crédit, schéma) se reproduira ci-dessous et sera signalée.
+                args["max_tokens"] = 16000
         return self.client.messages.create(**args)
 
     def _executer(self, system: str, contenu: list[dict] | str, max_tokens: int = 16000,
@@ -242,7 +288,12 @@ class AnthropicLLM:
         self.derniere_erreur = err.erreur if err else None
         if err or rep is None:
             return None
-        obj = _extraire_json("".join(b.text for b in rep.content if getattr(b, "type", "") == "text"))
+        texte = "".join(b.text for b in rep.content if getattr(b, "type", "") == "text")
+        obj = _extraire_json(texte)
+        self.reponse_coupee = False
+        if obj is None and getattr(rep, "stop_reason", None) == "max_tokens":
+            obj = _reparer_json(texte)       # réponse payée : on garde ce qui est complet plutôt que de tout perdre
+            self.reponse_coupee = obj is not None
         if obj is None:
             coupe = " (réponse interrompue, trop longue)" if getattr(rep, "stop_reason", None) == "max_tokens" else ""
             self.derniere_erreur = f"réponse de Claude inexploitable{coupe}"

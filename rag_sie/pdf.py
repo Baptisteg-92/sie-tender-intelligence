@@ -166,12 +166,19 @@ def _pages_ocr_max() -> int:
         return 0
 
 
+def _entree_pdfium(chemin):
+    """Ce que l'on donne à pdfium : le chemin, ou le contenu du fichier quand le chemin porte le préfixe Windows
+    des chemins longs (pdfium ne le comprend pas ; Python, lui, sait lire le fichier)."""
+    texte = str(chemin)
+    return Path(texte).read_bytes() if texte.startswith("\\\\?\\") else texte
+
+
 def _par_pdfium(chemin: Path) -> tuple[list[tuple[int, str, bool]], str | None]:
     import pypdfium2 as pdfium
 
     pages, remarque, lues_ocr, limite = [], None, 0, _pages_ocr_max()
     pannes, panne = 0, None
-    pdf = pdfium.PdfDocument(str(chemin))
+    pdf = pdfium.PdfDocument(_entree_pdfium(chemin))
     try:
         for i in range(len(pdf)):
             page = pdf[i]
@@ -226,7 +233,7 @@ def lire_pdf(chemin: str | Path) -> tuple[list[tuple[int, str, bool]], str | Non
 def nb_pages(chemin: str | Path) -> int:
     import pypdfium2 as pdfium
 
-    pdf = pdfium.PdfDocument(str(chemin))
+    pdf = pdfium.PdfDocument(_entree_pdfium(chemin))
     try:
         return len(pdf)
     finally:
