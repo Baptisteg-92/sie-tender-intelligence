@@ -34,7 +34,7 @@ from .entrepot import DocumentRAG
 from .exclusions import envoyable, raison_contenu, raison_exclusion
 from .lecture import conversion_disponible, lire
 from .metadonnees import metadonnees
-from .pdf import ocr_disponible
+from .pdf import essai_ocr, ocr_disponible
 from .texte import normaliser
 
 IGNORES = {"thumbs.db", "desktop.ini", "affaire.json", "_droits.json"}
@@ -208,7 +208,9 @@ class Indexeur:
         if self.config.annees and m.annee is None:
             doc.remarque = doc.remarque or "année inconnue : gardé, à vérifier (période " + "-".join(map(str, self.config.annees)) + ")"
         if not lu.lisible:
-            doc.remarque = doc.remarque or "aucun texte extrait"
+            # « même par OCR » distingue un scan réellement vide d'un fichier lu avant que l'OCR ne fonctionne.
+            doc.remarque = doc.remarque or ("aucun texte extrait, même par OCR" if p.suffix.lower() == ".pdf" and ocr_disponible()
+                                            else "aucun texte extrait")
             return doc, [], []
         secs = decouper_sections(lu.pages)
         return doc, secs, decouper_blocs(secs)
@@ -288,7 +290,14 @@ class Indexeur:
     def _a_relire(connu: DocumentRAG) -> bool:
         """Un fichier resté sans texte faute d'outil (OCR, LibreOffice) est relu dès que l'outil est installé."""
         r = connu.remarque or ""
-        return ("OCR non disponible" in r and ocr_disponible()) or ("LibreOffice absent" in r and conversion_disponible())
+        if "LibreOffice absent" in r and conversion_disponible():
+            return True
+        if "OCR non disponible" in r and ocr_disponible():
+            return True
+        # Scans passés à côté de l'OCR (panne, ou lus avant qu'il ne fonctionne) : relus dès qu'un essai réel réussit.
+        attente = "OCR en échec" in r or (not connu.ocr and (r.startswith("OCR limité") or
+                                                             (r == "aucun texte extrait" and connu.chemin.lower().endswith(".pdf"))))
+        return attente and ocr_disponible() and essai_ocr() == "OK"
 
     def _traiter(self, racine, rel, p, connus, par_empreinte, disparus, forcer, rafraichir_droits, cr) -> None:
         connu = connus.get(rel)

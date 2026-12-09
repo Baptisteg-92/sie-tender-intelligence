@@ -112,13 +112,16 @@ def _lire_xlsx(chemin: Path) -> list[Page]:
 
     wb = load_workbook(chemin, read_only=True, data_only=True)
     pages = []
-    for i, ws in enumerate(wb.worksheets, start=1):
-        lignes = []
-        for row in ws.iter_rows(values_only=True):
-            cellules = [str(c) for c in row if c is not None]
-            if cellules:
-                lignes.append(" | ".join(cellules))
-        pages.append(Page(numero=i, texte=f"[Feuille {ws.title}]\n" + "\n".join(lignes)))
+    try:
+        for i, ws in enumerate(wb.worksheets, start=1):
+            lignes = []
+            for row in ws.iter_rows(values_only=True):
+                cellules = [str(c) for c in row if c is not None]
+                if cellules:
+                    lignes.append(" | ".join(cellules))
+            pages.append(Page(numero=i, texte=f"[Feuille {ws.title}]\n" + "\n".join(lignes)))
+    finally:
+        wb.close()  # sinon Windows refuse d'effacer le fichier converti depuis un ancien .xls (fichier encore ouvert)
     return pages
 
 

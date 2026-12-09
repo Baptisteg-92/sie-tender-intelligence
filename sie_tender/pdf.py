@@ -66,15 +66,28 @@ def _texte_page(page) -> str:
         tp.close()
 
 
+def _tesseract() -> str | None:
+    """Tesseract, sur le PATH ou à son emplacement habituel sous Windows (son installeur ne l'ajoute pas au PATH)."""
+    exe = shutil.which("tesseract")
+    if exe:
+        return exe
+    for p in (r"C:\Program Files\Tesseract-OCR\tesseract.exe", r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe"):
+        if Path(p).exists():
+            return p
+    return None
+
+
 def _ocr(page) -> str | None:
-    if shutil.which("tesseract") is None:
+    exe = _tesseract()
+    if exe is None:
         return None
     try:
         image = page.render(scale=300 / 72).to_pil()
         with tempfile.TemporaryDirectory() as d:
             png = Path(d) / "page.png"
             image.save(png)
-            r = subprocess.run(["tesseract", str(png), "stdout", "-l", "fra"], capture_output=True, text=True, timeout=300)
+            r = subprocess.run([exe, str(png), "stdout", "-l", "fra"], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=300)
         return r.stdout if r.returncode == 0 else None
     except Exception:
         return None

@@ -95,20 +95,66 @@ def ocr_disponible() -> bool:
     return _OCR_PRET
 
 
-def _ocr(page) -> str | None:
-    """Texte de la page par OCR. None si l'OCR n'est pas disponible, « "" » si la page n'a rien donné."""
-    if not ocr_disponible():
-        return None
+def _ocr_image(image) -> tuple[str, str | None]:
+    """(texte lu, panne). Une page sans texte rend ("", None) ; une panne technique (Tesseract en erreur,
+    fichier de langue abîmé, bibliothèque absente) rend ("", message) pour qu'elle apparaisse dans le rapport."""
     try:
-        image = page.render(scale=300 / 72).to_pil()
         with tempfile.TemporaryDirectory() as d:
             png = Path(d) / "page.png"
             image.save(png)
             r = subprocess.run([_tesseract(), str(png), "stdout", "-l", "fra"], capture_output=True, text=True,
                                encoding="utf-8", errors="replace", timeout=180)
-        return r.stdout if r.returncode == 0 else ""
-    except Exception:
-        return ""
+        if r.returncode != 0:
+            fin = [l.strip() for l in (r.stderr or "").splitlines() if l.strip()]
+            detail = " / ".join(dict.fromkeys([fin[0][:160], fin[-1][:160]])) if fin else ""
+            return "", f"Tesseract a rendu le code {r.returncode}" + (f" : {detail}" if detail else "")
+        return r.stdout, None
+    except Exception as e:
+        return "", f"{type(e).__name__} {str(e)[:160]}".strip()
+
+
+def _ocr(page) -> tuple[str | None, str | None]:
+    """(texte de la page par OCR, panne). Texte None si l'OCR n'est pas disponible, « "" » si la page n'a rien donné."""
+    if not ocr_disponible():
+        return None, None
+    try:
+        image = page.render(scale=300 / 72).to_pil()
+    except Exception as e:  # Pillow absent, page illisible
+        return "", f"{type(e).__name__} {str(e)[:160]}".strip()
+    return _ocr_image(image)
+
+
+_ESSAI_OCR: str | None = None
+
+
+def essai_ocr() -> str:
+    """Essai réel de l'OCR sur une image fabriquée : « OK », « non disponible » ou « ÉCHEC : raison ».
+    `ocr_disponible` vérifie seulement que Tesseract et le français sont installés ; ceci vérifie qu'une page est lue."""
+    global _ESSAI_OCR
+    if _ESSAI_OCR is None:
+        _ESSAI_OCR = _essai_ocr()
+    return _ESSAI_OCR
+
+
+def _essai_ocr() -> str:
+    if not ocr_disponible():
+        return "non disponible"
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except ImportError:
+        return "ÉCHEC : bibliothèque Pillow absente (pip install pillow)"
+    image = Image.new("RGB", (1200, 300), "white")
+    try:
+        police = ImageFont.load_default(size=64)
+    except TypeError:  # anciennes versions de Pillow : petite police, image agrandie ensuite
+        police = ImageFont.load_default()
+    ImageDraw.Draw(image).text((60, 100), "Essai de lecture", font=police, fill="black")
+    if getattr(police, "size", 0) != 64:
+        image = image.crop((40, 90, 340, 130)).resize((1800, 240))
+    texte, panne = _ocr_image(image)
+    if panne:
+        return f"ÉCHEC : {panne}"
+    return "OK" if "lecture" in texte.lower() else f"ÉCHEC : texte non reconnu ({texte.strip()[:40]!r})"
 
 
 def _pages_ocr_max() -> int:
@@ -124,6 +170,7 @@ def _par_pdfium(chemin: Path) -> tuple[list[tuple[int, str, bool]], str | None]:
     import pypdfium2 as pdfium
 
     pages, remarque, lues_ocr, limite = [], None, 0, _pages_ocr_max()
+    pannes, panne = 0, None
     pdf = pdfium.PdfDocument(str(chemin))
     try:
         for i in range(len(pdf)):
@@ -133,16 +180,20 @@ def _par_pdfium(chemin: Path) -> tuple[list[tuple[int, str, bool]], str | None]:
                 if limite and lues_ocr >= limite:
                     remarque = f"OCR limité aux {limite} premières pages scannées (SIE_RAG_OCR_PAGES_MAX)."
                 else:
-                    lu = _ocr(page)
+                    lu, erreur = _ocr(page)
                     lues_ocr += 1
                     if lu is None:
                         remarque = "Pages scannées sans texte : OCR non disponible (installer Tesseract avec la langue fra)."
+                    elif erreur:
+                        pannes, panne = pannes + 1, erreur
                     elif lu.strip():
                         texte, ocr = lu, True
             pages.append((i + 1, texte, ocr))
             page.close()
     finally:
         pdf.close()
+    if pannes:  # une panne n'est pas une page vide : elle doit se voir, sinon les scans disparaissent sans bruit
+        remarque = f"OCR en échec sur {pannes} page(s) : {panne}"
     return _sans_entetes(pages), remarque
 
 
