@@ -491,6 +491,58 @@ def test_scans_relus_seulement_si_l_ocr_lit_vraiment(monkeypatch):
     assert not relire(doc("a/note.docx", "aucun texte extrait"))
 
 
+def test_libreoffice_lance_sans_imprimante(monkeypatch, tmp_path):
+    """Sur un poste dont l'imprimante par défaut est injoignable, Windows ouvrait une fenêtre « Attente de la
+    connexion de l'imprimante » à chaque conversion : LibreOffice est lancé sans aucune imprimante."""
+    import subprocess
+
+    import rag_sie.lecture as lecture
+    import sie_tender.ingestion as ingestion
+
+    vus = []
+
+    class Faux:
+        pid = 1
+
+        def __init__(self, commande, **kw):
+            vus.append((commande, kw.get("env") or {}))
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(subprocess, "Popen", Faux)
+    monkeypatch.setattr(lecture, "_soffice", lambda: "soffice")
+    monkeypatch.setattr(ingestion, "_soffice", lambda: "soffice")
+    monkeypatch.setenv("SIE_RAG_DONNEES", str(tmp_path))
+    source = tmp_path / "ancien.doc"
+    source.write_bytes(b"x")
+    assert lecture.convertir_ancien_format(source, tmp_path) is None and ingestion.convertir_ancien_format(source, tmp_path) is None
+    assert len(vus) == 2
+    for commande, env in vus:
+        assert env.get("SAL_DISABLE_PRINTERLIST") == "1" and env.get("SAL_DISABLE_DEFAULTPRINTER") == "1"
+        assert any(a.startswith("-env:UserInstallation=") for a in commande) and "--headless" in commande
+
+
+def test_ancien_excel_lu_sans_libreoffice(monkeypatch, tmp_path):
+    xlwt = pytest.importorskip("xlrd")  # noqa: F841
+    import shutil
+
+    import rag_sie.lecture as lecture
+    import sie_tender.ingestion as ingestion
+
+    exemple = Path(__file__).parent / "exemples" / "ancien.xls"
+    if not exemple.exists():
+        pytest.skip("fichier d'exemple absent")
+    source = tmp_path / "prix.xls"
+    shutil.copy(exemple, source)
+    monkeypatch.setattr(lecture, "_soffice", lambda: None)      # LibreOffice absent : le fichier doit être lu quand même
+    monkeypatch.setattr(ingestion, "_soffice", lambda: None)
+    lu = lecture.lire(source)
+    assert "Détecteur optique de fumée | u | 12 | 17/03/2025" in lu.pages[0][1] and lu.remarque is None
+    piece = ingestion.lire_fichier(source)
+    assert piece.lisible and "Câble CR1 | ml | 145.5" in piece.pages[0].texte
+
+
 def test_rapport_detaille_les_fichiers_en_erreur():
     from rag_sie.diagnostic import _erreurs_synchro
 

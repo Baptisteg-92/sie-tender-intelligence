@@ -36,7 +36,7 @@ if (-not $Sortie) { $Sortie = Join-Path $racine "resultats_ia" }
 New-Item -ItemType Directory -Force -Path $Sortie | Out-Null
 
 Write-Host "1/5 Préparation"
-& $py -m pip install --quiet "rank-bm25>=0.2.2" "pydantic>=2.6"
+& $py -m pip install --quiet "rank-bm25>=0.2.2" "pydantic>=2.6" "xlrd>=2.0"
 foreach ($p in @("$env:ProgramFiles\Tesseract-OCR", "${env:ProgramFiles(x86)}\Tesseract-OCR", "$env:LOCALAPPDATA\Programs\Tesseract-OCR")) {
     if (Test-Path (Join-Path $p "tesseract.exe")) { $env:PATH = "$p;$env:PATH"; break }
 }
