@@ -30,7 +30,7 @@ Notre application Streamlit reste une démo et un banc d'essai ; on ne la fusion
 |---|---|
 | Interface, comptes, consultations, analyse du dossier, fiche, chiffrage, DPGF, planning, contrôle final | Groupe 2 |
 | Recherche dans les archives SIE et synchronisation des archives | Groupe 1 (`rag_sie`) |
-| Rédaction d'une section du mémoire | **À choisir : option A ou B ci-dessous** |
+| Rédaction d'une section du mémoire | Groupe 1 (`rag_sie /draft`), avec OpenAI : option B retenue |
 | Contrôle du mémoire complet face aux critères | Groupe 1 (`rag_sie /control`), en option |
 
 L'idée d'un `POST /api/ask` de notre côté n'a plus lieu d'être : leur serveur est déjà le « backend ».
@@ -51,9 +51,10 @@ affichent le texte, les sources et les alertes que nous renvoyons.
 - Contre : un peu plus de travail chez eux (adapter l'affichage à notre réponse), et la clé OpenAI se règle
   chez nous.
 
-Avis : **option B** pour le mémoire, avec repli automatique sur leur rédaction si notre service ne répond pas.
-Leur lecture IA du dossier (`analyse_ia.py`) reste chez eux dans les deux cas. Décision à prendre par Baptiste
-avec le groupe 2.
+**Décision de Baptiste (09/12) : option B, avec OpenAI comme IA.** Notre service se règle avec
+`SIE_LLM=openai`, `OPENAI_API_KEY` (clé du compte SIE) et, au choix, `SIE_OPENAI_URL=https://eu.api.openai.com/v1`.
+Leur rédaction reste en repli automatique si notre service ne répond pas. Leur lecture IA du dossier
+(`analyse_ia.py`) reste chez eux.
 
 ## Contrat d'API
 
@@ -84,10 +85,10 @@ Environ 30 lignes, rien n'est appliqué chez eux pour l'instant :
 
 1. Copier `client_rag.py` à la racine de leur dépôt.
 2. `server.py`, route `/api/ia/{consultation}/rediger`.
-   **Option B** : appeler `rag.rediger_section(titre=critere['libelle'], critere=critere['code'],
+   **Option B (retenue)** : appeler `rag.rediger_section(titre=critere['libelle'], critere=critere['code'],
    ponderation=critere.get('poids'), exigences=..., lot=lot, consigne=consignes, ...)` et renvoyer sa réponse à
    l'écran Mémoire ; en cas d'`ErreurRAG`, garder leur rédaction actuelle.
-   **Option A** : si `ClientRAG.depuis_environnement()` existe, prendre les
+   Pour mémoire, **option A** (non retenue) : si `ClientRAG.depuis_environnement()` existe, prendre les
    passages d'archives chez nous au lieu de la catégorie « memoire » :
    ```python
    rag = client_rag.ClientRAG.depuis_environnement()
@@ -117,8 +118,8 @@ avec deux bases séparées.
 
 - **Windows ou Docker** : le serveur SIE est sous Windows Server 2025 ; leur installation serveur est en Docker
   Linux. Notre service tourne directement sous Windows (`python -m rag_sie servir`). À décider avec SIE.
-- **Clé OpenAI** (compte SIE) : chez eux dans l'option A, chez nous dans l'option B (leur clé reste utile pour
-  leur lecture IA du dossier).
+- **Clé OpenAI** (compte SIE) : réglée chez nous pour la rédaction, et chez eux pour leur lecture IA du dossier
+  et le repli. Même clé possible des deux côtés, avec le plafond mensuel du compte SIE.
 - **Groupes admin** autorisés à lancer une synchronisation (`SIE_RAG_GROUPES_ADMIN`) : par exemple le groupe
   Windows qui donne le rôle « admin » dans leur application.
 - **Doublons à ne pas maintenir deux fois** : notre analyse du dossier, notre fiche et notre chiffrage restent dans
