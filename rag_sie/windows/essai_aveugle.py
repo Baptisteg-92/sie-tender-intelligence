@@ -26,6 +26,7 @@ for _p in (str(RACINE), str(Path(__file__).resolve().parent)):
         sys.path.insert(0, _p)
 
 MAX_SECTIONS = 6
+LONGUEUR_GROUPE2 = 1100     # mots demandés à la méthode du groupe 2 : la longueur moyenne de nos brouillons du 09/12/2026
 MAX_MEMOIRE = 150_000
 
 CONSIGNE = """Tu aides à évaluer un outil d'aide à la rédaction de mémoires techniques, pour une entreprise d'électricité
@@ -145,6 +146,146 @@ def _compte(idees: list[dict]) -> str:
     return ", ".join(f"{n[s]} {noms[s]}" for s in ORDRE if n[s]) or "aucune"
 
 
+def _lignes_comparaison(cmp_: dict) -> list[str]:
+    if cmp_["erreur"]:
+        return [f"  COMPARAISON IMPOSSIBLE : {cmp_['erreur']}"]
+    L = [f"  Idées du mémoire réel pour ce chapitre : {len(cmp_['idees'])} ({_compte(cmp_['idees'])})"
+         + (f" ; {cmp_['ecartees']} écartée(s) faute de phrase exacte" if cmp_["ecartees"] else "")]
+    for x in sorted(cmp_["idees"], key=lambda x: ORDRE.index(x["statut"])):
+        L.append(f"    [{LIBELLES[x['statut']]}] {x['idee']}")
+        L.append(f"        mémoire réel : « {x['extrait_reel'][:220]} »")
+        if x["extrait_brouillon"]:
+            L.append(f"        brouillon    : « {x['extrait_brouillon'][:220]} »")
+    if cmp_["ajouts"]:
+        L.append(f"  Points utiles du brouillon absents du mémoire réel : {len(cmp_['ajouts'])}")
+        L += [f"    + {x['idee']}" for x in cmp_["ajouts"]]
+    if cmp_["avis"]:
+        L.append(f"  Avis : {cmp_['avis']}")
+    return L
+
+
+PRUDENCE = ["À lire avec prudence : les mémoires de SIE se ressemblent d'une affaire à l'autre, ce qui favorise l'outil ;",
+            "et c'est une IA qui compare, ses phrases citées sont vérifiées mais pas son jugement."]
+
+
+# --- la rédaction du groupe 2 (dépôt SIE-Tender-AI), rejouée dans les mêmes conditions -------------------------
+def charger_groupe2(dossier: Path):
+    """Leur module redaction_ia.py (et analyse_dce.py dont il dépend), chargé tel quel depuis `dossier`."""
+    import importlib
+    if str(dossier) not in sys.path:
+        sys.path.insert(0, str(dossier))
+    return importlib.import_module("redaction_ia")
+
+
+class MemeIA:
+    """Fait rédiger la consigne du groupe 2 par la même IA que notre outil : on compare les méthodes, pas les modèles."""
+    nom = "même IA que notre outil"
+
+    def __init__(self, redacteur):
+        self.redacteur, self.modele, self.cout = redacteur, redacteur.nom, 0.0
+
+    def generer(self, systeme: str, utilisateur: str) -> dict:
+        rep = self.redacteur.rediger(systeme, utilisateur, [])
+        self.cout += float(rep.cout_usd or 0.0)
+        if rep.erreur:
+            raise RuntimeError(rep.erreur)
+        return {"texte": rep.texte, "modele": self.redacteur.nom, "usage": {}}
+
+
+def index_groupe2(g2, dce: Path, archives: Path, disponibles: list[str], lot: str | None, note=print):
+    """Leur index de recherche par mots-clés, rempli comme dans leur application : le mémoire de chaque affaire
+    disponible (déposé à la main chez eux), et les pièces écrites du dossier de consultation. Les fichiers sont lus
+    par notre lecteur, pour comparer la façon de rédiger et non la lecture des PDF."""
+    from essai_ia import trouver_memoire
+    from rag_sie.lecture import lire
+
+    extraits, stats = [], {"memoires": 0, "extraits_archives": 0, "pieces_dce": 0, "extraits_dce": 0}
+    for a in disponibles:
+        m = trouver_memoire(archives / a) if (archives / a).is_dir() else None
+        if m is None:
+            continue
+        ex = g2.decouper([t for _, t in lire(m[0]).pages], f"{a}/{m[0].name}", "archive")
+        extraits += ex
+        stats["memoires"] += 1
+        stats["extraits_archives"] += len(ex)
+    for f in sorted(dce.rglob("*")) if dce.is_dir() else []:
+        rel = f.relative_to(dce).as_posix()
+        if not f.is_file() or f.suffix.lower() not in g2.analyse_dce.TEXTE_LISIBLE:
+            continue
+        t = g2.analyse_dce.classer(rel)
+        if t not in g2.TYPES_DCE_UTILES or (t == "CCTP" and lot and g2.analyse_dce.detecter_lot(rel) not in (None, lot)):
+            continue
+        try:
+            ex = g2.decouper([t for _, t in lire(f).pages], rel, "dce")
+        except Exception:
+            continue
+        extraits += ex
+        stats["pieces_dce"] += 1
+        stats["extraits_dce"] += len(ex)
+    note(f"  index du groupe 2 : {stats['memoires']} mémoire(s), {stats['extraits_archives']} extraits ; "
+         f"{stats['pieces_dce']} pièce(s) du dossier, {stats['extraits_dce']} extraits")
+    return g2.IndexBM25(extraits), stats
+
+
+def essai_affaire_groupe2(nom: str, c, memoire: tuple[Path, str], moteur, g2, dce: Path, archives: Path, journal=None,
+                          note=print, longueur: int = LONGUEUR_GROUPE2) -> tuple[str, float]:
+    """Même affaire, mêmes affaires cachées, même IA, même comparaison : seule change la méthode (leur recherche
+    par mots-clés, leurs extraits, leur consigne). La longueur demandée est celle de nos brouillons, pour que leur
+    texte ne soit pas pénalisé par leur réglage par défaut de 450 mots."""
+    fichier, reel = memoire
+    toutes = [a for a in moteur.entrepot.affaires() if a]
+    cachees = affaires_a_cacher(nom, toutes)
+    restantes = [a for a in toutes if a not in cachees]
+    sections = sections_a_rediger(c)
+    lot = g2.analyse_dce.detecter_lot(fichier.name)
+    t0 = time.time()
+    index, stats = index_groupe2(g2, dce, archives, restantes, lot, note)
+    ia = MemeIA(moteur.redacteur)
+    cout_cmp, blocs, toutes_idees = 0.0, [], []
+    for i, s in enumerate(sections, 1):
+        note(f"  chapitre {i}/{len(sections)} (méthode du groupe 2) : {s['titre'][:60]}")
+        L = ["", "-" * 78, f"CHAPITRE {i} : {s['titre']}" + (f"  ({s['ponderation']:g})" if s["ponderation"] else "")]
+        consignes = ("Éléments attendus par l'acheteur : " + " ; ".join(s["exigences"])) if s["exigences"] else ""
+        critere = {"code": "", "libelle": s["titre"], "poids": s["ponderation"], "unite": "points"}
+        try:
+            r = g2.rediger(ia, index, critere, consignes, lot, longueur=longueur)
+        except Exception as e:
+            L.append(f"  PAS DE BROUILLON : {type(e).__name__} {str(e)[:300]}")
+            blocs.append("\n".join(L))
+            continue
+        if journal is not None:
+            journal.ecrire(utilisateur="essai aveugle", usage="brouillon (méthode du groupe 2)", section=s["titre"],
+                           moteur=moteur.redacteur.nom, externe=getattr(moteur.redacteur, "externe", False), passages=[],
+                           fichiers=sorted({x["fichier"] for x in r["sources"]}), caracteres=r["caracteres_envoyes"], erreur=None)
+        arch = [x for x in r["sources"] if x["origine"] == "archive"]
+        ctl = r["controle"]
+        L.append(f"  Sources envoyées : {len(arch)} extrait(s) d'archives ("
+                 + (" ; ".join(f"{a[:30]} ({n})" for a, n in Counter(x["fichier"].split("/")[0] for x in arch).most_common()) or "aucun")
+                 + f"), {len(r['sources']) - len(arch)} extrait(s) du dossier de consultation ; {r['caracteres_envoyes']} caractères")
+        L.append(f"  Brouillon : {len(r['texte'])} caractères, {len(ctl['sources_citees'])} source(s) citée(s) sur {len(r['sources'])}, "
+                 f"{ctl['a_completer']} [À COMPLÉTER] ; leurs contrôles : {len(ctl['sources_inconnues'])} source(s) inconnue(s), "
+                 f"{len(ctl['paragraphes_sans_source'])} paragraphe(s) sans source, {len(ctl['chiffres_non_sources'])} chiffre(s) non sourcé(s)")
+        cmp_ = comparer_au_reel(s, r["texte"], reel, moteur.redacteur, journal)
+        cout_cmp += cmp_["cout_usd"]
+        toutes_idees += cmp_["idees"]
+        L += _lignes_comparaison(cmp_)
+        L += ["", "  BROUILLON", *("    " + ligne for ligne in r["texte"].splitlines())]
+        blocs.append("\n".join(L))
+    cout = ia.cout + cout_cmp
+    tete = [f"ESSAI À L'AVEUGLE, MÉTHODE DE RÉDACTION DU GROUPE 2 : {nom}", "=" * 78,
+            f"Mémoire réellement rendu, caché : {fichier.name} ({len(reel)} caractères)",
+            f"Affaires cachées : {len(cachees)}  |  affaires disponibles : {len(restantes)}, dont {stats['memoires']} avec un mémoire retrouvé",
+            f"Leur index : {stats['extraits_archives']} extraits d'anciens mémoires, {stats['extraits_dce']} extraits de "
+            f"{stats['pieces_dce']} pièce(s) du dossier de consultation" + (f" (lot {lot})" if lot else ""),
+            f"Leur méthode : recherche par mots-clés, 6 extraits d'archives et 5 du dossier par chapitre ; longueur demandée "
+            f"{longueur} mots, comme nos brouillons (leur réglage par défaut : 450)",
+            f"Chapitres rédigés : {len(sections)}  |  durée {time.time() - t0:.0f} s  |  coût {cout:.2f} $",
+            f"IA de rédaction : {moteur.redacteur.nom} (la même que pour notre méthode, pas leur modèle OpenAI)", ""]
+    if toutes_idees:
+        tete += [f"BILAN : {len(toutes_idees)} idées relevées dans le mémoire réel, dont {_compte(toutes_idees)}."] + PRUDENCE
+    return "\n".join(tete + blocs), cout
+
+
 def essai_affaire(nom: str, c, memoire: tuple[Path, str], moteur, journal=None, note=print) -> tuple[str, float]:
     from rag_sie.entrepot import Filtre
     from rag_sie.redaction import DemandeSection, rediger
@@ -183,22 +324,8 @@ def essai_affaire(nom: str, c, memoire: tuple[Path, str], moteur, journal=None, 
                  f"{br.a_completer} [À COMPLÉTER]")
         cmp_ = comparer_au_reel(s, br.texte, reel, moteur.redacteur, journal)
         cout += cmp_["cout_usd"]
-        if cmp_["erreur"]:
-            L.append(f"  COMPARAISON IMPOSSIBLE : {cmp_['erreur']}")
-        else:
-            toutes_idees += cmp_["idees"]
-            L.append(f"  Idées du mémoire réel pour ce chapitre : {len(cmp_['idees'])} ({_compte(cmp_['idees'])})"
-                     + (f" ; {cmp_['ecartees']} écartée(s) faute de phrase exacte" if cmp_["ecartees"] else ""))
-            for x in sorted(cmp_["idees"], key=lambda x: ORDRE.index(x["statut"])):
-                L.append(f"    [{LIBELLES[x['statut']]}] {x['idee']}")
-                L.append(f"        mémoire réel : « {x['extrait_reel'][:220]} »")
-                if x["extrait_brouillon"]:
-                    L.append(f"        brouillon    : « {x['extrait_brouillon'][:220]} »")
-            if cmp_["ajouts"]:
-                L.append(f"  Points utiles du brouillon absents du mémoire réel : {len(cmp_['ajouts'])}")
-                L += [f"    + {x['idee']}" for x in cmp_["ajouts"]]
-            if cmp_["avis"]:
-                L.append(f"  Avis : {cmp_['avis']}")
+        toutes_idees += cmp_["idees"]
+        L += _lignes_comparaison(cmp_)
         L += ["", "  BROUILLON", *("    " + ligne for ligne in br.texte.splitlines())]
         blocs.append("\n".join(L))
     tete = [f"ESSAI À L'AVEUGLE : {nom}", "=" * 78,
@@ -213,9 +340,7 @@ def essai_affaire(nom: str, c, memoire: tuple[Path, str], moteur, journal=None, 
     if not sections:
         tete.append("Aucun critère technique lu dans le dossier de consultation : rien à rédiger.")
     elif toutes_idees:
-        tete += [f"BILAN : {len(toutes_idees)} idées relevées dans le mémoire réel, dont {_compte(toutes_idees)}.",
-                 "À lire avec prudence : les mémoires de SIE se ressemblent d'une affaire à l'autre, ce qui favorise l'outil ;",
-                 "et c'est une IA qui compare, ses phrases citées sont vérifiées mais pas son jugement."]
+        tete += [f"BILAN : {len(toutes_idees)} idées relevées dans le mémoire réel, dont {_compte(toutes_idees)}."] + PRUDENCE
     return "\n".join(tete + blocs), cout
 
 
@@ -252,11 +377,14 @@ def main(argv=None, llm=None, moteur=None, analyses: dict | None = None) -> int:
     ap.add_argument("--archives", required=True)
     ap.add_argument("--sortie", required=True)
     ap.add_argument("--affaires", default="", help="morceaux de noms d'affaires séparés par « ; » (défaut : toutes)")
+    ap.add_argument("--groupe2", default="", help="dossier contenant redaction_ia.py et analyse_dce.py du groupe 2 : "
+                    "rejoue l'essai avec leur méthode de rédaction (aveugle_groupe2_*.txt)")
+    ap.add_argument("--longueur-groupe2", type=int, default=LONGUEUR_GROUPE2, help="mots demandés à la méthode du groupe 2")
     ap.add_argument("--analyses", default="", help="autre dossier où chercher des analyses déjà faites (analyse_*.json)")
     args = ap.parse_args(argv)
     sortie = Path(args.sortie)
     sortie.mkdir(parents=True, exist_ok=True)
-    suivi = sortie / "essai_aveugle_suivi.txt"
+    suivi = sortie / ("essai_aveugle_groupe2_suivi.txt" if args.groupe2 else "essai_aveugle_suivi.txt")
     suivi.write_text("", encoding="utf-8")
 
     def note(msg: str) -> None:
@@ -277,7 +405,15 @@ def main(argv=None, llm=None, moteur=None, analyses: dict | None = None) -> int:
     if getattr(moteur.redacteur, "nom", "aucun") == "aucun":
         note("Aucune IA de rédaction configurée : rien à essayer.")
         return 1
-    note(f"IA de rédaction : {moteur.redacteur.nom}  |  tri : {getattr(moteur.reclasseur, 'nom', 'aucun')}")
+    g2 = None
+    if args.groupe2:
+        try:
+            g2 = charger_groupe2(Path(args.groupe2))
+        except Exception:
+            note(f"Code du groupe 2 introuvable ou illisible dans {args.groupe2} :\n" + traceback.format_exc())
+            return 1
+    note(f"IA de rédaction : {moteur.redacteur.nom}" + ("  |  méthode de rédaction du groupe 2" if g2 else
+                                                       f"  |  tri : {getattr(moteur.reclasseur, 'nom', 'aucun')}"))
     filtres = [x.strip().lower() for x in args.affaires.split(";") if x.strip()]
     noms = [d.name for d in sorted(Path(args.dce).iterdir()) if d.is_dir() and (not filtres or any(x in d.name.lower() for x in filtres))]
     if not noms:
@@ -300,17 +436,22 @@ def main(argv=None, llm=None, moteur=None, analyses: dict | None = None) -> int:
             if memoire is None:
                 texte = f"ESSAI À L'AVEUGLE : {nom}\nAucun mémoire retrouvé dans le dossier de réponse : rien à quoi comparer."
             else:
+                dce = _sous_dossier(Path(args.dce), nom, r"dce") or Path(args.dce) / nom
                 if analyses is not None:
                     c, cout_lecture = analyses[nom], 0.0
                 else:
-                    c, cout_lecture = charger_analyse(nom, cle, _sous_dossier(Path(args.dce), nom, r"dce") or Path(args.dce) / nom,
-                                                      dossiers, llm, note)
-                texte, cout = essai_affaire(nom, c, memoire, moteur, journal, note)
+                    c, cout_lecture = charger_analyse(nom, cle, dce, dossiers, llm, note)
+                if g2 is not None:
+                    texte, cout = essai_affaire_groupe2(nom, c, memoire, moteur, g2, dce, Path(args.archives), journal, note,
+                                                        args.longueur_groupe2)
+                else:
+                    texte, cout = essai_affaire(nom, c, memoire, moteur, journal, note)
                 total += cout + cout_lecture
         except Exception:
             texte = f"ESSAI À L'AVEUGLE : {nom}\nERREUR :\n{traceback.format_exc()}"
-        (sortie / f"aveugle_{cle}.txt").write_text(texte, encoding="utf-8")
-        note(f"  écrit : aveugle_{cle}.txt")
+        fichier = f"aveugle_groupe2_{cle}.txt" if g2 is not None else f"aveugle_{cle}.txt"
+        (sortie / fichier).write_text(texte, encoding="utf-8")
+        note(f"  écrit : {fichier}")
     note(f"Terminé. Coût estimé des appels à l'IA : {total:.2f} $")
     return 0
 
