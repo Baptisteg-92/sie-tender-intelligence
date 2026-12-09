@@ -63,6 +63,11 @@ def _soffice() -> str | None:
     return None
 
 
+def conversion_disponible() -> bool:
+    """LibreOffice est installé : les anciens .doc / .xls / .rtf / .odt peuvent être lus."""
+    return _soffice() is not None
+
+
 def convertir_ancien_format(chemin: Path, dossier: Path) -> Path | None:
     """Convertit un .doc/.xls/.rtf/.odt en .docx/.xlsx dans `dossier`. None si LibreOffice est absent ou échoue."""
     import subprocess
@@ -96,6 +101,8 @@ def lire(chemin: Path) -> Lu:
         with tempfile.TemporaryDirectory(prefix="conv_") as d:
             converti = convertir_ancien_format(chemin, Path(d))
             if converti is None:
-                return Lu(remarque=f"ancien format {ext} : LibreOffice absent, fichier non lu")
+                if not conversion_disponible():
+                    return Lu(remarque=f"ancien format {ext} : LibreOffice absent, fichier non lu")
+                return Lu(remarque=f"ancien format {ext} : conversion par LibreOffice impossible, fichier non lu")
             return lire(converti)
     return Lu(remarque=f"format {ext or 'inconnu'} non lu")

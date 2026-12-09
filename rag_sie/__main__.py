@@ -91,6 +91,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "chercher":
         for b in m.recherche.chercher(args.texte, Filtre(utilisateur=_utilisateur(args)), k=args.k, mode=args.mode):
             print(f"\n[{b.score:.4f}] {b.fichier} p.{b.page} — {b.chemin_titres}\n{b.texte[:500]}")
+            if b.aussi_dans:
+                print(f"(même paragraphe dans {len(b.aussi_dans)} autre(s) document(s) : {' ; '.join(b.aussi_dans[:3])})")
         return 0
     if args.cmd == "rediger":
         from .redaction import DemandeSection, rediger

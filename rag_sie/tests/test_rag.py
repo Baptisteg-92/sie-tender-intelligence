@@ -410,3 +410,67 @@ def test_questions_csv_et_rapport_sans_extrait(tmp_path):
                  encoding="utf-8-sig")
     jeu = charger_questions(f)
     assert jeu == [{"question": "continuité SSI", "pertinents": ["2017_ehpad", "2018_gymnase/memoire.docx"], "types": ["memoire"]}]
+
+
+# --- Améliorations après l'essai sur 10 affaires réelles (9/12/2026) ---------------------------
+def test_sigles_dans_les_deux_sens(tmp_path, monkeypatch):
+    from rag_sie.vocabulaire import etendre
+
+    assert "système de sécurité incendie" in etendre("Remplacement du SSI dans une école")
+    assert etendre("Remplacement du système de sécurité incendie").endswith("(SSI)")
+    assert etendre("planning des travaux") == "planning des travaux"          # rien à ajouter
+    assert etendre("SSI, système de sécurité incendie") == "SSI, système de sécurité incendie"  # déjà complet
+    (tmp_path / "sigles.csv").write_text("# liste SIE\nTCE;tous corps d'état\n", encoding="utf-8")
+    monkeypatch.setenv("SIE_RAG_SIGLES", str(tmp_path / "sigles.csv"))
+    assert "tous corps d'état" in etendre("marché TCE") and "SSI" in etendre("système de sécurité incendie")
+
+
+def test_fusion_ne_penalise_pas_un_premier_isole():
+    from rag_sie.recherche import fusion_rrf
+
+    mots = [(1, 9.0), (5, 8.0), (6, 7.0)] + [(i, 1.0) for i in range(10, 47)]     # 1 : premier par les mots, absent du sens
+    sens = [(8, 0.9), (9, 0.8), (6, 0.7)] + [(i, 0.5) for i in range(46, 9, -1)]   # 6 : troisième des deux listes
+    s = fusion_rrf([mots, sens])
+    assert s[6] > s[1] > s[28]     # bien classé par les deux > premier d'une seule liste > moyen dans les deux
+    assert fusion_rrf([mots]) == {i: 1 / (60 + r) for r, (i, _) in enumerate(mots, 1)}   # une seule liste : inchangé
+
+
+def test_paragraphe_recopie_montre_une_fois_avec_ses_autres_dossiers():
+    from rag_sie.entrepot import BlocTrouve
+    from rag_sie.evaluation import _pertinent
+    from rag_sie.recherche import Recherche
+
+    def bloc(i, affaire, annee, texte, score):
+        return BlocTrouve(i, i, "s", 0, 1, "", texte, f"{affaire}/memoire.docx", affaire, annee, "memoire", [], None, True, True, "", score)
+
+    commun = "Les déchets de chantier sont triés en cinq flux sur une aire dédiée, puis évacués vers des filières agréées. " * 3
+    cands = [bloc(1, "22 003 Tribunal", 2022, commun, 0.9), bloc(2, "25 015 Bibliothèque", 2025, "Autre passage.", 0.8),
+             bloc(3, "26 003 Cour", 2026, commun, 0.7)]
+    res = Recherche.diversifier(cands, 5, 2)
+    assert [b.id for b in res] == [3, 2]                            # la copie récente, à la place de la mieux classée
+    assert res[0].aussi_dans == ["22 003 Tribunal/memoire.docx"] and res[0].score == 0.9
+    assert _pertinent(res[0], ["22 003 Tribunal"]) and not _pertinent(res[1], ["22 003 Tribunal"])
+
+
+def test_fichier_relu_quand_l_outil_arrive(moteur, monkeypatch):
+    import rag_sie.indexation as indexation
+
+    cible = next(c for c, d in moteur.entrepot.fichiers().items() if not d.exclu and c.endswith(".docx"))
+    moteur.entrepot._q("UPDATE rag_documents SET remarque = ? WHERE chemin = ?",
+                       ["Pages scannées sans texte : OCR non disponible (installer Tesseract avec la langue fra).", cible]) \
+        if hasattr(moteur.entrepot, "_q") and not moteur.config.postgres else pytest.skip("contrôle fait sur SQLite")
+    moteur.entrepot.cx.commit()
+    monkeypatch.setattr(indexation, "ocr_disponible", lambda: False)
+    assert moteur.indexeur.synchroniser().relus == 0               # outil toujours absent : on ne relit pas
+    monkeypatch.setattr(indexation, "ocr_disponible", lambda: True)
+    cr = moteur.indexeur.synchroniser()
+    assert cr.relus == 1 and cr.statut == "termine"
+    assert moteur.entrepot.fichiers()[cible].remarque is None
+    assert moteur.indexeur.synchroniser().relus == 0               # relu une seule fois
+
+
+def test_rapport_controle_par_affaire(moteur, tmp_path):
+    from rag_sie.diagnostic import rapport
+
+    texte = rapport(moteur)
+    assert "Contrôle par affaire" in texte and "sans mémoire lisible reconnu" in texte and "Outils de lecture" in texte

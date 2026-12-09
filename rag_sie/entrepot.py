@@ -81,6 +81,7 @@ class BlocTrouve:
     titre: str
     score: float = 0.0
     scores: dict = field(default_factory=dict)
+    aussi_dans: list[str] = field(default_factory=list)   # autres fichiers contenant le même paragraphe
 
     def dict(self) -> dict:
         return asdict(self)
@@ -154,9 +155,9 @@ class EntrepotSQLite:
 
     # --- écriture ---
     def fichiers(self) -> dict[str, DocumentRAG]:
-        rows = self._q("SELECT id, chemin, sha256, taille, mtime, comptes, exclu, type_doc FROM rag_documents")
+        rows = self._q("SELECT id, chemin, sha256, taille, mtime, comptes, exclu, type_doc, remarque FROM rag_documents")
         return {r[1]: DocumentRAG(id=r[0], chemin=r[1], sha256=r[2], taille=r[3], mtime=r[4],
-                                  comptes=json.loads(r[5] or "[]"), exclu=r[6], type_doc=r[7]) for r in rows}
+                                  comptes=json.loads(r[5] or "[]"), exclu=r[6], type_doc=r[7], remarque=r[8]) for r in rows}
 
     def _supprimer(self, chemin: str) -> None:  # appelé sous verrou, dans une transaction
         ids = [r[0] for r in self.cx.execute(
@@ -419,9 +420,9 @@ class EntrepotPostgres:
                 raise
 
     def fichiers(self) -> dict[str, DocumentRAG]:
-        rows = self._lire("SELECT id, chemin, sha256, taille, mtime, comptes, exclu, type_doc FROM rag_documents")
+        rows = self._lire("SELECT id, chemin, sha256, taille, mtime, comptes, exclu, type_doc, remarque FROM rag_documents")
         return {r[1]: DocumentRAG(id=r[0], chemin=r[1], sha256=r[2], taille=r[3], mtime=r[4], comptes=list(r[5] or []),
-                                  exclu=r[6], type_doc=r[7]) for r in rows}
+                                  exclu=r[6], type_doc=r[7], remarque=r[8]) for r in rows}
 
     def enregistrer(self, doc: DocumentRAG, secs: list[Section] = (), blocs: list[Bloc] = (),
                     vecteurs: np.ndarray | None = None) -> int:
