@@ -44,6 +44,11 @@ def test_recherche_historique_meme_forme_que_server_py(client):
     assert {"filename", "consultation", "page", "excerpt", "score", "document_id"} <= set(r["results"][0])
 
 
+def test_option_b_brouillon_de_notre_moteur(client):
+    br = client.rediger_section("Continuité du SSI en site occupé", "SIE\\jdupont", ["SIE\\BE"], exigences=["résidents"])
+    assert br["statut"] == "passages_seuls" and br["passages"]   # pas d'IA dans le test : passages seuls
+
+
 def test_droits_et_erreurs(client):
     assert client.statut("SIE\\jdupont", ["SIE\\BE"])["index"]["documents"] > 0
     with pytest.raises(client_rag.ErreurRAG, match="403"):

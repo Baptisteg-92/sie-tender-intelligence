@@ -26,16 +26,34 @@ automatique, tri des passages et contrôle du mémoire complet par l'IA.
 **Leur application devient l'outil final. Notre moteur d'archives devient un service interne qu'elle appelle.**
 Notre application Streamlit reste une démo et un banc d'essai ; on ne la fusionne pas avec la leur.
 
-| Étape | Qui la garde | Pourquoi |
-|---|---|---|
-| Interface, comptes, consultations, analyse du dossier, fiche, chiffrage, DPGF, planning, contrôle final | Groupe 2 | Déjà fait et intégré chez eux |
-| Rédaction d'une section du mémoire (appel OpenAI, contrôle des sources) | Groupe 2 (`redaction_ia.py`) | Déjà branchée sur leur écran Mémoire |
-| Recherche dans les archives SIE (passages d'anciens mémoires) | Groupe 1 (`rag_sie`) | OCR, sens, droits, volume réel |
-| Synchronisation des archives | Groupe 1 (`rag_sie`) | Le bouton de leur écran appelle notre service |
-| Contrôle du mémoire complet face aux critères | Groupe 1 (`rag_sie /control`) | En option, deuxième temps |
+| Étape | Qui la garde |
+|---|---|
+| Interface, comptes, consultations, analyse du dossier, fiche, chiffrage, DPGF, planning, contrôle final | Groupe 2 |
+| Recherche dans les archives SIE et synchronisation des archives | Groupe 1 (`rag_sie`) |
+| Rédaction d'une section du mémoire | **À choisir : option A ou B ci-dessous** |
+| Contrôle du mémoire complet face aux critères | Groupe 1 (`rag_sie /control`), en option |
 
-Une seule IA de rédaction (la leur) évite deux réglages OpenAI et deux façons d'écrire. L'idée d'un `POST /api/ask`
-de notre côté n'a plus lieu d'être : leur serveur est déjà le « backend ».
+L'idée d'un `POST /api/ask` de notre côté n'a plus lieu d'être : leur serveur est déjà le « backend ».
+
+### Qui rédige le mémoire : deux options
+
+**Option A, leur rédaction nourrie par nos passages.** Leur `redaction_ia.py` garde la main ; on lui fournit
+seulement les passages d'archives (`/search`).
+- Pour : changement minimal chez eux, leur écran et leurs contrôles restent tels quels.
+- Contre : on perd ce que notre rédaction fait en plus : une recherche par élément demandé par l'acheteur,
+  les chapitres d'origine complets envoyés à l'IA, les sous-thèmes proposés par l'IA quand l'acheteur ne détaille
+  rien, les citations vérifiées dans le texte des passages.
+
+**Option B, notre rédaction appelée par leur écran.** Leur bouton « Rédiger » appelle notre `/draft` ; ils
+affichent le texte, les sources et les alertes que nous renvoyons.
+- Pour : meilleure qualité mesurée. Sur un appel d'offres passé rejoué à l'aveugle (ENS), notre brouillon reprend
+  31 des 45 idées du vrai mémoire, contre 16 sur 47 avec la version précédente.
+- Contre : un peu plus de travail chez eux (adapter l'affichage à notre réponse), et la clé OpenAI se règle
+  chez nous.
+
+Avis : **option B** pour le mémoire, avec repli automatique sur leur rédaction si notre service ne répond pas.
+Leur lecture IA du dossier (`analyse_ia.py`) reste chez eux dans les deux cas. Décision à prendre par Baptiste
+avec le groupe 2.
 
 ## Contrat d'API
 
@@ -53,6 +71,7 @@ X-SIE-Groupes: <groupes de l'annuaire, séparés par ;>
 | `POST /search` `{requete, k, activites?, type_ouvrage?, contexte?}` | Passages d'archives | `resultats[]` : texte, fichier, page, affaire, année, titres, score, chemin_partage |
 | `GET /health` | État de l'index | documents, dernière synchro, avertissements |
 | `POST /sync` puis `GET /sync/status` | Relire les archives | 202, 403 si l'utilisateur n'est pas admin, 409 si déjà en cours |
+| `POST /draft` `{titre, critere?, ponderation?, exigences[], objet_marche?, lot?, consigne?}` | Option B : brouillon de section | texte, statut, passages, citations vérifiées, à compléter, avertissements, contrôle |
 | `POST /control` `{memoire, points[]}` | Contrôle du mémoire (option) | points couverts, partiels, absents |
 
 Le fichier [`client_rag.py`](client_rag.py) fait tout cela en un seul fichier (dépendance : httpx). Il rend les
@@ -64,7 +83,11 @@ donc ils s'ajoutent sans transformation. Testé contre notre service : `tests/te
 Environ 30 lignes, rien n'est appliqué chez eux pour l'instant :
 
 1. Copier `client_rag.py` à la racine de leur dépôt.
-2. `server.py`, route `/api/ia/{consultation}/rediger` : si `ClientRAG.depuis_environnement()` existe, prendre les
+2. `server.py`, route `/api/ia/{consultation}/rediger`.
+   **Option B** : appeler `rag.rediger_section(titre=critere['libelle'], critere=critere['code'],
+   ponderation=critere.get('poids'), exigences=..., lot=lot, consigne=consignes, ...)` et renvoyer sa réponse à
+   l'écran Mémoire ; en cas d'`ErreurRAG`, garder leur rédaction actuelle.
+   **Option A** : si `ClientRAG.depuis_environnement()` existe, prendre les
    passages d'archives chez nous au lieu de la catégorie « memoire » :
    ```python
    rag = client_rag.ClientRAG.depuis_environnement()
@@ -94,8 +117,8 @@ avec deux bases séparées.
 
 - **Windows ou Docker** : le serveur SIE est sous Windows Server 2025 ; leur installation serveur est en Docker
   Linux. Notre service tourne directement sous Windows (`python -m rag_sie servir`). À décider avec SIE.
-- **Une seule clé OpenAI** (compte SIE) pour les deux, réglée chez eux ; chez nous seulement si le contrôle du
-  mémoire par l'IA est retenu.
+- **Clé OpenAI** (compte SIE) : chez eux dans l'option A, chez nous dans l'option B (leur clé reste utile pour
+  leur lecture IA du dossier).
 - **Groupes admin** autorisés à lancer une synchronisation (`SIE_RAG_GROUPES_ADMIN`) : par exemple le groupe
   Windows qui donne le rôle « admin » dans leur application.
 - **Doublons à ne pas maintenir deux fois** : notre analyse du dossier, notre fiche et notre chiffrage restent dans
