@@ -101,6 +101,18 @@ class ClientRAG:
     def suivi_synchro(self, identifiant: str, groupes: list[str] | None = None) -> dict:
         return self._appel('GET', '/sync/status', identifiant, groupes)
 
+    def rediger_section(self, titre: str, identifiant: str, groupes: list[str] | None = None, consigne: str = '',
+                        critere: str | None = None, ponderation: float | None = None, exigences: list[str] | None = None,
+                        objet_marche: str = '', lot: str | None = None, activites: list[str] | None = None,
+                        controler: bool = True) -> dict:
+        """Option B : brouillon de section rédigé par notre moteur (recherche par exigence, chapitres d'origine,
+        citations vérifiées). Réponse : texte, statut (propose | passages_seuls | erreur), passages, citations,
+        a_completer, avertissements, controle. Sans IA configurée côté service : statut « passages_seuls »."""
+        corps = {'titre': titre[:300], 'consigne': consigne, 'critere': critere, 'ponderation': ponderation,
+                 'exigences': exigences or [], 'objet_marche': objet_marche, 'lot': lot, 'activites': activites or [],
+                 'controler': controler}
+        return self._appel('POST', '/draft', identifiant, groupes, corps)
+
     def controler_memoire(self, memoire: str, points: list[dict], identifiant: str, groupes: list[str] | None = None,
                           objet_marche: str = '') -> dict:
         """Contrôle d'un mémoire complet face aux critères (points : {'texte', 'nature', 'poids', 'ref'})."""
