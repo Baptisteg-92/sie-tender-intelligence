@@ -114,11 +114,20 @@ _NOM_CADRE = re.compile(r"cadre|memoire|\bcrt\b|trame|liste des? (?:documents|pi
 _NOM_DIAG = re.compile(r"amiante|plomb|diagnostic|\bdta\b|\brat\b|geotechni|\bpgc\b|charte|notice", re.I)
 
 
-def pages_a_lire(pieces: list[Piece], max_car: int) -> list[PageDoc]:
+def pages_a_lire(pieces: list[Piece], max_car: int, lots: list | None = None) -> list[PageDoc]:
     """Pages envoyées à l'IA, les plus utiles d'abord : règlement ou lettre de consultation, cadre de réponse,
     avis et questions-réponses, acte d'engagement, clauses administratives, puis annexes courtes et clauses
-    techniques. Jamais les bordereaux de prix ni les plans. Une pièce trop longue est coupée en fin de liste."""
+    techniques. Jamais les bordereaux de prix ni les plans. Une pièce trop longue est coupée en fin de liste.
+
+    Quand le marché a plusieurs lots, les pièces des lots qui relèvent des métiers de SIE passent avant les
+    diagnostics, et celles des autres lots (gros œuvre, peinture...) tout à la fin : si le plafond est atteint,
+    c'est le cahier technique d'un lot que SIE ne fera pas qui est coupé, pas le sien."""
+    metiers = {l.numero for l in (lots or []) if l.activites}
+    hors_metier = {l.numero for l in (lots or []) if not l.activites} if metiers else set()
+
     def rang(p: Piece) -> int:
+        if p.lot in hors_metier and p.type not in (TypePiece.RC, TypePiece.AE, TypePiece.CCAP):
+            return 8 if p.type == TypePiece.CCTP else 7
         nom = normaliser(p.fichier.replace("_", " ").replace("-", " "))
         if p.type == TypePiece.RC or (_NOM_REGLES.search(nom) and p.type not in (TypePiece.CCAP, TypePiece.CCTP)):
             return 0
@@ -143,6 +152,22 @@ def pages_a_lire(pieces: list[Piece], max_car: int) -> list[PageDoc]:
                 break
             out.append(PageDoc(p.fichier, pg.numero, pg.texte))
             total += len(pg.texte)
+    return out
+
+
+def pages_laissees(pieces: list[Piece], pages: list[PageDoc]) -> list[str]:
+    """Pièces lisibles qui ne sont pas parties en entier vers l'IA (plafond atteint) : « nom (3 pages sur 40) »."""
+    envoyees: dict[str, int] = {}
+    for pg in pages:
+        envoyees[pg.fichier] = envoyees.get(pg.fichier, 0) + 1
+    out = []
+    for p in pieces:
+        if not (p.lisible and p.pages) or p.type in (TypePiece.DPGF, TypePiece.BPU, TypePiece.PLAN) or piece_generique(p.fichier):
+            continue
+        total = sum(1 for pg in p.pages if pg.texte.strip())
+        n = envoyees.get(p.fichier, 0)
+        if n < total:
+            out.append(f"{p.fichier} ({n} page(s) sur {total})" if n else f"{p.fichier} (non envoyée, {total} pages)")
     return out
 
 
@@ -188,13 +213,15 @@ class BilanLecture:
     corriges: list[str] = field(default_factory=list)
     ecartes: list[str] = field(default_factory=list)      # citation introuvable
     remarques: list[str] = field(default_factory=list)
+    non_envoyees: list[str] = field(default_factory=list)  # pièces coupées ou laissées de côté (plafond d'envoi)
 
     def resume(self) -> str:
         if self.erreur:
             return f"Lecture par l'IA ({self.moteur}) impossible : {self.erreur}"
         return (f"Lecture par l'IA ({self.moteur}) : {len(self.confirmes)} confirmé(s), {len(self.completes)} complété(s), "
                 f"{len(self.corriges)} en désaccord avec les règles (à vérifier), {len(self.ecartes)} écarté(s) faute de citation "
-                f"exacte ; {self.pages_envoyees} pages envoyées, coût {self.cout_usd:.3f} $.")
+                f"exacte ; {self.pages_envoyees} pages envoyées, coût {self.cout_usd:.3f} $."
+                + (f" Pièces non lues en entier par l'IA : {' ; '.join(self.non_envoyees[:8])}." if self.non_envoyees else ""))
 
 
 def _meme_valeur(a: str, b: str) -> bool:
@@ -214,9 +241,21 @@ def _nombre(texte) -> float | None:
 
 def _appeler(llm: ClientLLM, consigne: str, contenu: str) -> dict | None:
     try:
-        return llm.json(consigne, contenu, schema=SCHEMA, max_tokens=16000)
+        return llm.json(consigne, contenu, schema=SCHEMA, max_tokens=40000)
     except TypeError:   # moteur qui ne connaît pas les schémas
         return llm.json(consigne, contenu)
+
+
+def plafond_lecture(llm) -> int:
+    """Nombre de caractères du dossier envoyés à l'IA pour la relecture. SIE_LECTURE_MAX_CAR le règle ; sinon
+    celui du moteur (`lecture_max`), sinon son plafond habituel."""
+    import os
+
+    try:
+        regle = int(os.getenv("SIE_LECTURE_MAX_CAR", "0"))
+    except ValueError:
+        regle = 0
+    return regle or int(getattr(llm, "lecture_max", 0) or (getattr(llm, "contexte_max", 60_000) or 60_000) * 0.9)
 
 
 def relire_analyse(c: Consultation, llm: ClientLLM, cadre: list | None = None) -> tuple[BilanLecture, list | None]:
@@ -225,12 +264,19 @@ def relire_analyse(c: Consultation, llm: ClientLLM, cadre: list | None = None) -
     bilan = BilanLecture(moteur=getattr(llm, "nom", "aucun"))
     if llm is None or isinstance(llm, AucunLLM):
         return bilan, cadre
-    pages = pages_a_lire(c.pieces, int((getattr(llm, "contexte_max", 60_000) or 60_000) * 0.9))
+    pages = pages_a_lire(c.pieces, plafond_lecture(llm), c.lots)
     if not pages:
         bilan.erreur = "aucune pièce lisible à transmettre"
         return bilan, cadre
     bilan.pages_envoyees, bilan.caracteres = len(pages), sum(len(p.texte) for p in pages)
+    bilan.non_envoyees = pages_laissees(c.pieces, pages)
     corps = "\n".join(f"\n[{i}] {p.titre}\n{p.texte}" for i, p in enumerate(pages, 1))
+    if bilan.non_envoyees:
+        # Dit à l'IA ce qui manque parce que NOUS ne l'avons pas envoyé : elle ne doit pas le signaler comme un
+        # défaut du dossier de l'acheteur.
+        corps += ("\n\nNote de l'outil : pour tenir dans la limite d'envoi, ces pièces du dossier ne t'ont pas été transmises "
+                  "en entier. Elles existent bien : ne signale pas leur absence comme une anomalie du dossier.\n- "
+                  + "\n- ".join(bilan.non_envoyees[:30]))
     consigne = CONSIGNE.replace("{rubriques}", "\n".join(f"   - {k} : {v}" for k, v in CHAMPS.items()))
     rep = _appeler(llm, consigne, corps + "\n\nRends ta lecture du dossier.")
     bilan.cout_usd = float(getattr(llm, "dernier_cout", 0.0) or 0.0)
@@ -246,6 +292,9 @@ def relire_analyse(c: Consultation, llm: ClientLLM, cadre: list | None = None) -
     _vigilances(c, rep.get("vigilances"), idx, bilan)
     cadre = _cadre(c, rep.get("cadre_memoire"), idx, bilan, cadre, pages)
     bilan.remarques = [str(r).strip() for r in rep.get("remarques") or [] if str(r).strip()][:15]
+    if getattr(llm, "reponse_coupee", False):
+        bilan.remarques.insert(0, "La réponse de l'IA a été interrompue avant la fin : sa lecture est partielle "
+                                  "(les dernières rubriques, souvent les points de vigilance, peuvent manquer).")
     c.journal.append(bilan.resume())
     for libelle, noms in (("confirmé par l'IA", bilan.confirmes), ("complété par l'IA", bilan.completes),
                           ("désaccord entre les règles et l'IA, à vérifier", bilan.corriges),
@@ -282,7 +331,12 @@ def _champs(c: Consultation, recus, idx: _Pages, bilan: BilanLecture) -> None:
             setattr(c.fiche, nom, Champ(valeur=valeur, source=src, statut=Statut.EXTRAIT, methode="llm", lecture_ia="complete"))
             bilan.completes.append(nom)
         elif _meme_valeur(avant.valeur, valeur):
-            avant.lecture_ia = "confirme"
+            if nom not in OUI_NON and len(_cle(valeur)) > len(_cle(avant.valeur)) and len(valeur) <= 200:
+                # Les règles n'avaient qu'un fragment (« Immobilière » pour « Immobilière 3F ») : valeur complète gardée.
+                setattr(c.fiche, nom, Champ(valeur=valeur, source=src, statut=avant.statut, methode="llm",
+                                            valeur_avant=avant.valeur, lecture_ia="confirme"))
+            else:
+                avant.lecture_ia = "confirme"
             bilan.confirmes.append(nom)
         else:
             setattr(c.fiche, nom, Champ(valeur=valeur, source=src, statut=Statut.A_VERIFIER, methode="llm_correction",

@@ -31,6 +31,23 @@ class Lu:
         return any(t.strip() for _, t in self.pages)
 
 
+def prefixe_long(chemin: str, windows: bool | None = None) -> str:
+    """Sous Windows, un fichier dont le chemin dépasse 260 caractères ne s'ouvre qu'avec le préfixe « \\\\?\\ »
+    (« \\\\?\\UNC\\ » pour un partage réseau). Les archives rangées en sous-dossiers aux noms longs y arrivent vite."""
+    windows = os.name == "nt" if windows is None else windows
+    if not windows or len(chemin) < 248 or chemin.startswith("\\\\?\\"):
+        return chemin
+    if chemin.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + chemin[2:]
+    return "\\\\?\\" + chemin
+
+
+def chemin_long(chemin: Path) -> Path:
+    if os.name != "nt":
+        return chemin
+    return Path(prefixe_long(os.path.abspath(str(chemin))))
+
+
 def _pdf(chemin: Path) -> Lu:
     from .pdf import lire_pdf
 
@@ -92,6 +109,52 @@ def _profil_libreoffice() -> Path:
     return base
 
 
+def _SANS_IMPRIMANTE() -> dict:
+    """Environnement de LibreOffice sans aucune imprimante : il ne consulte ni l'imprimante par défaut de Windows
+    ni la liste des imprimantes. Sans cela, une imprimante réseau injoignable (bureau, école) fait apparaître la
+    fenêtre « Attente de la connexion de l'imprimante » à chaque fichier converti."""
+    return {**os.environ, "SAL_DISABLE_PRINTERLIST": "1", "SAL_DISABLE_DEFAULTPRINTER": "1"}
+
+
+def _xls(chemin: Path) -> Lu | None:
+    """Ancien Excel lu directement (bibliothèque xlrd), sans passer par LibreOffice. None si xlrd est absent
+    ou ne sait pas lire ce fichier : LibreOffice prend alors le relais."""
+    try:
+        import xlrd
+    except ImportError:
+        return None
+    try:
+        wb = xlrd.open_workbook(str(chemin), on_demand=True)
+    except Exception:
+        return None
+    lu = Lu()
+    try:
+        for i, nom in enumerate(wb.sheet_names(), start=1):
+            ws = wb.sheet_by_name(nom)
+            lignes = [" | ".join(_cellule_xls(c, wb.datemode) for c in ws.row(r) if c.ctype not in (0, 6)) for r in range(ws.nrows)]
+            lu.pages.append((i, f"# Feuille {nom}\n" + "\n".join(x for x in lignes if x)))
+            wb.unload_sheet(nom)
+    except Exception:
+        return None
+    finally:
+        wb.release_resources()
+    return lu
+
+
+def _cellule_xls(c, datemode: int) -> str:
+    if c.ctype == 2:  # nombre : 12.0 s'écrit 12, comme à l'écran
+        return str(int(c.value)) if float(c.value).is_integer() else str(c.value)
+    if c.ctype == 3:  # date
+        try:
+            import xlrd
+            return xlrd.xldate_as_datetime(c.value, datemode).strftime("%d/%m/%Y")
+        except Exception:
+            return str(c.value)
+    if c.ctype == 4:
+        return "VRAI" if c.value else "FAUX"
+    return str(c.value)
+
+
 def convertir_ancien_format(chemin: Path, dossier: Path) -> Path | None:
     """Convertit un .doc/.xls/.rtf/.odt en .docx/.xlsx dans `dossier`. None si LibreOffice est absent ou échoue."""
     import subprocess
@@ -100,13 +163,20 @@ def convertir_ancien_format(chemin: Path, dossier: Path) -> Path | None:
     if not exe:
         return None
     cible = _ANCIENS[chemin.suffix.lower()]
+    if str(chemin).startswith("\\\\?\\"):  # chemin trop long pour LibreOffice : il travaille sur une copie au nom court
+        copie = dossier / f"source{chemin.suffix.lower()}"
+        try:
+            shutil.copyfile(chemin, copie)
+        except OSError:
+            return None
+        chemin = copie
     commande = [exe, "--headless", "--norestore", "--nolockcheck", "--convert-to", cible, "--outdir", str(dossier), str(chemin)]
     try:
         commande.insert(1, f"-env:UserInstallation={_profil_libreoffice().resolve().as_uri()}")
     except OSError:
         pass  # dossier de profil non inscriptible : profil habituel de LibreOffice
     try:
-        proc = subprocess.Popen(commande, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        proc = subprocess.Popen(commande, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=_SANS_IMPRIMANTE())
         try:
             proc.wait(timeout=180)
         except subprocess.TimeoutExpired:
@@ -123,6 +193,7 @@ def convertir_ancien_format(chemin: Path, dossier: Path) -> Path | None:
 
 
 def lire(chemin: Path) -> Lu:
+    chemin = chemin_long(chemin)
     ext = chemin.suffix.lower()
     if ext == ".pdf":
         return _pdf(chemin)
@@ -132,6 +203,10 @@ def lire(chemin: Path) -> Lu:
         return _xlsx(chemin)
     if ext in (".txt", ".md"):
         return Lu([(1, nettoyer(chemin.read_text(encoding="utf-8", errors="replace")))])
+    if ext == ".xls":
+        direct = _xls(chemin)
+        if direct is not None:
+            return direct
     if ext in _ANCIENS:
         import tempfile
 

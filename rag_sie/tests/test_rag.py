@@ -491,6 +491,98 @@ def test_scans_relus_seulement_si_l_ocr_lit_vraiment(monkeypatch):
     assert not relire(doc("a/note.docx", "aucun texte extrait"))
 
 
+def test_libreoffice_lance_sans_imprimante(monkeypatch, tmp_path):
+    """Sur un poste dont l'imprimante par défaut est injoignable, Windows ouvrait une fenêtre « Attente de la
+    connexion de l'imprimante » à chaque conversion : LibreOffice est lancé sans aucune imprimante."""
+    import subprocess
+
+    import rag_sie.lecture as lecture
+    import sie_tender.ingestion as ingestion
+
+    vus = []
+
+    class Faux:
+        pid = 1
+
+        def __init__(self, commande, **kw):
+            vus.append((commande, kw.get("env") or {}))
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(subprocess, "Popen", Faux)
+    monkeypatch.setattr(lecture, "_soffice", lambda: "soffice")
+    monkeypatch.setattr(ingestion, "_soffice", lambda: "soffice")
+    monkeypatch.setenv("SIE_RAG_DONNEES", str(tmp_path))
+    source = tmp_path / "ancien.doc"
+    source.write_bytes(b"x")
+    assert lecture.convertir_ancien_format(source, tmp_path) is None and ingestion.convertir_ancien_format(source, tmp_path) is None
+    assert len(vus) == 2
+    for commande, env in vus:
+        assert env.get("SAL_DISABLE_PRINTERLIST") == "1" and env.get("SAL_DISABLE_DEFAULTPRINTER") == "1"
+        assert any(a.startswith("-env:UserInstallation=") for a in commande) and "--headless" in commande
+
+
+def test_ancien_excel_lu_sans_libreoffice(monkeypatch, tmp_path):
+    xlwt = pytest.importorskip("xlrd")  # noqa: F841
+    import shutil
+
+    import rag_sie.lecture as lecture
+    import sie_tender.ingestion as ingestion
+
+    exemple = Path(__file__).parent / "exemples" / "ancien.xls"
+    if not exemple.exists():
+        pytest.skip("fichier d'exemple absent")
+    source = tmp_path / "prix.xls"
+    shutil.copy(exemple, source)
+    monkeypatch.setattr(lecture, "_soffice", lambda: None)      # LibreOffice absent : le fichier doit être lu quand même
+    monkeypatch.setattr(ingestion, "_soffice", lambda: None)
+    lu = lecture.lire(source)
+    assert "Détecteur optique de fumée | u | 12 | 17/03/2025" in lu.pages[0][1] and lu.remarque is None
+    piece = ingestion.lire_fichier(source)
+    assert piece.lisible and "Câble CR1 | ml | 145.5" in piece.pages[0].texte
+
+
+def test_chemins_windows_trop_longs():
+    """17 PDF de l'échantillon réel n'étaient pas lus : chemin de plus de 260 caractères sous Windows."""
+    from rag_sie.lecture import prefixe_long
+
+    long_ = "C:\\Archives\\" + "a" * 250 + "\\plan.pdf"
+    assert prefixe_long(long_, windows=True) == "\\\\?\\" + long_
+    assert prefixe_long("\\\\nas\\archives\\" + "a" * 250, windows=True).startswith("\\\\?\\UNC\\nas\\archives\\")
+    assert prefixe_long("C:\\court.pdf", windows=True) == "C:\\court.pdf"
+    assert prefixe_long(long_, windows=False) == long_
+    assert prefixe_long(prefixe_long(long_, windows=True), windows=True) == prefixe_long(long_, windows=True)
+
+
+def test_tri_par_l_ia_par_defaut_seulement_avec_une_ia_externe(moteur, monkeypatch):
+    import dataclasses
+
+    from rag_sie.moteur import Moteur
+    import rag_sie.redacteurs as redacteurs
+    from rag_sie.tri import ReclasseurIA
+
+    class Externe:
+        nom, externe = "anthropic:claude-haiku-5-5", True
+
+    class Local:
+        nom, externe = "ollama:mistral", False
+
+    def avec(red, reglage):
+        m = Moteur(dataclasses.replace(moteur.config, reclasseur=reglage))
+        monkeypatch.setattr(redacteurs, "redacteur_tri", lambda choix=None: red)
+        return m.reclasseur, m.avertissement_tri
+
+    r, avis = avec(Externe(), "auto")
+    assert isinstance(r, ReclasseurIA) and avis == ""
+    r, avis = avec(Local(), "auto")
+    assert r is None and avis == ""          # par défaut, pas de tri par un modèle local (trop lent) et pas d'alerte
+    r, avis = avec(redacteurs.AucunRedacteur(), "auto")
+    assert r is None and avis == ""
+    r, avis = avec(redacteurs.AucunRedacteur(), "ia")
+    assert r is None and "aucune IA" in avis  # demandé explicitement : on le dit
+
+
 def test_rapport_detaille_les_fichiers_en_erreur():
     from rag_sie.diagnostic import _erreurs_synchro
 
@@ -642,7 +734,7 @@ def test_brouillon_relu_face_aux_exigences(moteur):
     br = rediger(d, moteur.recherche, Tout(), Filtre(utilisateur=BE), moteur.journal, BE.login)
     assert [c["statut"] for c in br.controle["constats"]] == ["couvert", "absent"]
     assert any("Relecture du brouillon" in a and "résidents" in a for a in br.avertissements)
-    assert br.cout_usd == pytest.approx(0.032)
+    assert br.cout_usd == pytest.approx(0.052)      # sous-thèmes de recherche, brouillon, relecture
 
 
 def test_service_controle(moteur):
@@ -743,3 +835,105 @@ def test_rapport_compare_la_recherche_avec_et_sans_tri(moteur, monkeypatch, tmp_
     assert "tri rapide" in texte and "tri principal" in texte and "4 appel(s), 0 sans réponse exploitable" in texte
     entete = next(l for l in texte.splitlines() if "hybride" in l and "tri rapide" in l and "mots" in l)
     assert len(next(l for l in texte.splitlines() if l.strip().startswith("Q01")).split()) == 6 and entete
+
+
+# --- recherche par élément demandé et chapitres entiers (essai à l'aveugle du 09/12/2026) ---------
+def test_une_recherche_par_element_demande(moteur):
+    from rag_sie.redaction import requetes_section
+    assert len(requetes_section(DemandeSection("Site occupé", exigences=["résidents"]))) == 1
+    assert len(requetes_section(DemandeSection("Site occupé", exigences=["a", "b"], requete="imposée"))) == 1
+    d = DemandeSection("Organisation du chantier", exigences=["Continuité du SSI en site occupé", "Gestion des déchets de chantier",
+                                                              "Colonnes montantes et coordination Enedis"])
+    assert requetes_section(d)[1:] == [f"Organisation du chantier : {e}" for e in d.exigences]
+    vues = []
+    chercher = moteur.recherche.chercher
+    moteur.recherche.chercher = lambda q, *a, **k: (vues.append(q), chercher(q, *a, **k))[1]
+    faux = FauxRedacteur()
+    br = rediger(d, moteur.recherche, faux, Filtre(utilisateur=BE), moteur.journal, BE.login)
+    assert len(vues) == 4
+    envoyes = [p for p in br.passages if p["envoye"]]
+    assert 8 < len(envoyes) <= 14 and len(faux.recu) == len(envoyes)
+    assert len({p["bloc_id"] for p in br.passages}) == len(br.passages)                     # réunis sans doublon
+    assert len({p["texte"][:200] for p in envoyes}) == len(envoyes)
+    assert br.citations[0].verifiee
+
+
+def test_passage_envoye_avec_son_chapitre():
+    from dataclasses import replace
+    from rag_sie.entrepot import BlocTrouve
+    from rag_sie.redaction import MAX_SECTION, _chapitre, _reunir
+    b = BlocTrouve(1, 7, "3", 0, 4, "5 Chantier propre", "Nous trions les déchets à la source.", "a/memoire.pdf", "24 002", 2024, "memoire",
+                   [], None, True, True, "Mémoire")
+    court = "Nous trions les déchets à la source. Aucun outil pneumatique n'est utilisé sur le chantier."
+    assert _chapitre(b, SimpleNamespace(section_complete=lambda x: {"titres": "5", "texte": court})).texte == court
+    assert _chapitre(b, SimpleNamespace(section_complete=lambda x: {"titres": "5", "texte": "x" * (MAX_SECTION + 1)})) is None
+    assert _chapitre(b, SimpleNamespace(section_complete=lambda x: None)) is None
+    autre, copie = replace(b, id=2, texte="Autre paragraphe."), replace(b, id=3, affaire="24 011")
+    assert [x.id for x in _reunir([[b, autre], [copie, autre]])] == [1, 2]                   # même texte dans deux affaires : une fois
+
+
+def test_chapitre_transmis_une_seule_fois(tmp_path):
+    """Deux passages du même chapitre : le chapitre part en entier, une seule fois, et les citations restent vérifiées."""
+    from docx import Document
+    dossier = tmp_path / "archives" / "24 002 Palais" / "6 Dossier de réponse" / "Offre"
+    dossier.mkdir(parents=True)
+    doc = Document()
+    doc.add_heading("5 Charte chantier propre", 1)
+    for i in range(8):
+        doc.add_paragraph(f"Paragraphe {i} : nous trions les déchets de chantier à la source dans des bennes séparées. "
+                          + " ".join(f"mesure{i}_{j} pour la gestion des déchets" for j in range(25)))
+    doc.add_paragraph("Nous n'achetons aucun outil pneumatique, seulement des outils sur batteries.")
+    doc.save(dossier / "SIE Mémoire technique.docx")
+    cfg = ConfigRAG(donnees=tmp_path / "donnees", base=str(tmp_path / "donnees" / "rag.sqlite"), archives=str(tmp_path / "archives"),
+                    droits="ouverts")
+    m = Moteur(cfg, encodeur=EncodeurHachage(), redacteur=AucunRedacteur())
+    try:
+        assert m.indexeur.synchroniser().statut == "termine"
+        class Faux(FauxRedacteur):
+            def rediger(self, consigne, question, passages):
+                self.recu = passages
+                return Reponse("Nous trions les déchets.", [Citation(0, "Nous n'achetons aucun outil pneumatique")])
+        faux = Faux()
+        br = rediger(DemandeSection("Gestion des déchets de chantier"), m.recherche, faux, Filtre(), m.journal)
+        assert len(br.passages) >= 2                                              # le chapitre est découpé en plusieurs passages
+        assert len(faux.recu) == 1 and "aucun outil pneumatique" in faux.recu[0].texte and "Paragraphe 0" in faux.recu[0].texte
+        assert [p.get("chapitre_entier") for p in br.passages if p["envoye"]] == [True]
+        assert all(p["motif"] == "déjà transmis avec son chapitre" for p in br.passages if not p["envoye"])
+        assert br.citations[0].verifiee
+    finally:
+        m.fermer()
+
+
+def test_sous_themes_proposes_par_l_ia(moteur):
+    """Titre général et rien de détaillé par l'acheteur : l'IA propose des sous-thèmes, qui ne servent qu'à chercher."""
+    from rag_sie.redaction import sous_themes
+
+    class Faux(FauxRedacteur):
+        def __init__(self, donnees=None, erreur=None):
+            super().__init__()
+            self.donnees, self.erreur, self.demandes = donnees, erreur, []
+
+        def structurer(self, consigne, contenu, schema, max_tokens=8000, effort=None):
+            self.demandes.append(contenu)
+            return Reponse("", cout_usd=0.001, erreur=self.erreur, donnees=self.donnees)
+
+    faux = Faux({"themes": ["Tri et gestion des déchets de chantier", "  Réduction du bruit  ", ""]})
+    d = DemandeSection("Démarche environnementale et sociétale", critere="Valeur technique", objet_marche="Réaménagement de bureaux")
+    br = rediger(d, moteur.recherche, faux, Filtre(utilisateur=BE), moteur.journal, BE.login)
+    assert br.recherches[1:] == ["Démarche environnementale et sociétale : Tri et gestion des déchets de chantier",
+                                 "Démarche environnementale et sociétale : Réduction du bruit"]
+    assert "Réaménagement de bureaux" in faux.demandes[0] and br.cout_usd == pytest.approx(0.013)
+    assert [x["usage"] for x in moteur.journal.lire()[-2:]] == ["sous-thèmes de recherche", "brouillon"]
+    assert "Tri et gestion" not in faux.recu[0].titre                             # jamais présentés à l'IA comme une source
+    # l'acheteur a détaillé, ou l'IA est en panne : pas de sous-thème, la rédaction continue
+    assert sous_themes(DemandeSection("Site occupé", exigences=["a", "b"]), faux) == ([], 0.0, None)
+    panne = Faux(erreur="indisponible")
+    br = rediger(d, moteur.recherche, panne, Filtre(utilisateur=BE), moteur.journal, BE.login)
+    assert len(br.recherches) == 1 and br.statut == "propose" and any("Sous-thèmes" in x for x in br.avertissements)
+    assert sous_themes(d, AucunRedacteur()) == ([], 0.0, None)
+
+
+def test_numerotation_des_titres_n_est_pas_un_nombre_invente():
+    from rag_sie.texte import nombres_absents
+    texte = "## 1. Méthode\n### 1.2 Maintien du service\n**2.3 Déchets**\n- 3.4. Suivi\nNous prévoyons 12.5 jours et 85 dB.\n1.5 fois plus"
+    assert nombres_absents(texte, ["85 dB"]) == ["12.5", "1.5"]

@@ -2,9 +2,11 @@
 
 Déroulé pour une section (ex. « 3.2 Gestion des déchets de chantier », critère valeur technique 40 %) :
 
-1. recherche des meilleurs passages d'anciens mémoires validés, que l'utilisateur a le droit de lire ;
+1. recherche des meilleurs passages d'anciens mémoires validés, que l'utilisateur a le droit de lire :
+   une recherche pour la section entière, et une de plus par élément demandé par l'acheteur ;
 2. on ne garde pour l'IA que les passages « envoyables » (jamais de prix, jamais de document écarté),
-   au plus 8 et 24 000 caractères ;
+   au plus 8 (14 avec les recherches par élément) et 60 000 caractères ; chaque passage retenu est envoyé
+   avec le reste de son chapitre d'origine quand celui-ci est court ;
 3. l'IA rédige un brouillon adapté au nouvel appel d'offres, en citant ses sources, et met
    [À COMPLÉTER : …] partout où il faut une donnée propre à l'affaire (effectifs, noms, dates,
    matériels, quantités) ;
@@ -19,17 +21,24 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 from .entrepot import BlocTrouve, Filtre
 from .recherche import Contexte, Recherche
 from .redacteurs import Passage, Redacteur
 from .texte import nombres_absents, normaliser
 
-MAX_PASSAGES = 8
-MAX_CARACTERES = 24_000
+MAX_PASSAGES = 8             # pour une seule recherche
+MAX_REQUETES = 6             # la section entière, puis une recherche par élément demandé par l'acheteur
+MAX_PASSAGES_ELARGI = 14     # quand plusieurs recherches sont réunies
+MAX_CARACTERES = 60_000
+MAX_SECTION = 9_000          # un chapitre d'archive plus long n'est pas envoyé en entier : seul le passage trouvé part
+# Essai à l'aveugle du 09/12/2026 (affaire 25 015 rejouée) : avec 8 passages de 300 mots, 13 idées du mémoire réel
+# sur 47 manquaient au brouillon alors que la plupart figuraient dans les archives, quelques paragraphes plus loin
+# dans le même chapitre. D'où les chapitres entiers et la recherche par élément demandé.
 
 CONSIGNE = """Tu aides le bureau d'études de SIE, entreprise d'électricité (courants forts, courants faibles, SSI),
 à rédiger une section du mémoire technique d'une réponse à un appel d'offres public.
@@ -88,6 +97,7 @@ class Brouillon:
     erreur: str | None = None
     avertissements: list[str] = field(default_factory=list)
     controle: dict | None = None          # relecture du brouillon face au critère et aux exigences (voir controle.py)
+    recherches: list[str] = field(default_factory=list)   # les recherches faites dans les archives pour cette section
 
     def dict(self) -> dict:
         return asdict(self)
@@ -95,6 +105,76 @@ class Brouillon:
 
 def requete_section(d: DemandeSection) -> str:
     return d.requete or " ".join(x for x in [d.titre, d.critere or "", d.consigne, " ".join(d.exigences[:5])] if x)
+
+
+def requetes_section(d: DemandeSection, themes: list[str] = ()) -> list[str]:
+    """La recherche pour la section entière, puis une par élément demandé par l'acheteur (s'il y en a au moins deux),
+    à défaut une par sous-thème proposé par l'IA : une seule recherche ramène surtout des passages sur le sujet
+    dominant et laisse le reste sans source."""
+    if d.requete:
+        return [d.requete]
+    details = d.exigences if len(d.exigences) >= 2 else list(themes)
+    return [requete_section(d)] + [f"{d.titre} : {e}" for e in details[:MAX_REQUETES - 1]]
+
+
+CONSIGNE_THEMES = """Tu aides le bureau d'études d'une entreprise d'électricité (courants forts, courants faibles, SSI)
+à retrouver, dans ses anciens mémoires techniques, de quoi rédiger un chapitre d'un nouveau mémoire.
+Le titre du chapitre vient de l'acheteur et il est souvent très général. Donne 3 à 5 sous-thèmes concrets qu'un
+mémoire technique de travaux traite habituellement sous ce titre, chacun en 4 à 10 mots, formulé comme un titre de
+paragraphe d'un ancien mémoire. Ils servent uniquement de mots de recherche dans les archives : ne donne aucun fait,
+aucun chiffre, aucun nom."""
+SCHEMA_THEMES = {"type": "object", "additionalProperties": False, "required": ["themes"],
+                 "properties": {"themes": {"type": "array", "items": {"type": "string"}}}}
+
+
+def sous_themes(d: DemandeSection, redacteur, journal=None, utilisateur: str = "") -> tuple[list[str], float, str | None]:
+    """Sous-thèmes de recherche proposés par l'IA quand l'acheteur n'a rien détaillé (« Démarche environnementale » ->
+    tri des déchets, bruit, sensibilisation du personnel…). Essai à l'aveugle du 09/12/2026 : sans eux, ce chapitre
+    ne ramenait que des généralités alors que les archives contenaient le détail. Sans IA : aucun sous-thème."""
+    if d.requete or len(d.exigences) >= 2 or getattr(redacteur, "nom", "aucun") == "aucun" or not hasattr(redacteur, "structurer"):
+        return [], 0.0, None
+    contenu = "\n".join(x for x in [f"Titre du chapitre : {d.titre}", f"Critère de notation : {d.critere}" if d.critere else "",
+                                    f"Objet du marché : {d.objet_marche}" if d.objet_marche else "",
+                                    f"Élément demandé par l'acheteur : {d.exigences[0]}" if d.exigences else ""] if x)
+    try:
+        rep = redacteur.structurer(CONSIGNE_THEMES, contenu, SCHEMA_THEMES, max_tokens=2000, effort="low")
+    except Exception as e:
+        rep = SimpleNamespace(erreur=f"{type(e).__name__} {str(e)[:200]}", cout_usd=0.0, donnees=None)
+    if journal is not None:
+        journal.ecrire(utilisateur=utilisateur, usage="sous-thèmes de recherche", section=d.titre, moteur=redacteur.nom,
+                       externe=getattr(redacteur, "externe", False), passages=[], fichiers=[], caracteres=len(contenu),
+                       cout_usd=round(rep.cout_usd or 0.0, 4), erreur=rep.erreur)
+    themes = (rep.donnees or {}).get("themes") if not rep.erreur and isinstance(rep.donnees, dict) else None
+    propres = [re.sub(r"\s+", " ", str(t)).strip()[:120] for t in themes or [] if str(t).strip()]
+    return propres[:MAX_REQUETES - 1], float(rep.cout_usd or 0.0), rep.erreur
+
+
+def _empreinte(texte: str) -> str:
+    return normaliser(texte)[:240]
+
+
+def _reunir(listes: list[list[BlocTrouve]]) -> list[BlocTrouve]:
+    """Les résultats de plusieurs recherches, à tour de rôle (le 1er de chacune, puis le 2e…), sans doublon."""
+    out, vus = [], set()
+    for rang in range(max((len(x) for x in listes), default=0)):
+        for liste in listes:
+            if rang < len(liste):
+                b = liste[rang]
+                cles = {b.id, _empreinte(b.texte)}
+                if not cles & vus:
+                    vus |= cles
+                    out.append(b)
+    return out
+
+
+def _chapitre(b: BlocTrouve, recherche: Recherche) -> BlocTrouve | None:
+    """Le passage remplacé par son chapitre d'origine entier, si celui-ci est plus long que le passage et assez court."""
+    try:
+        s = recherche.section_complete(b)
+    except Exception:
+        return None
+    texte = (s or {}).get("texte") or ""
+    return replace(b, texte=texte) if len(b.texte) < len(texte) <= MAX_SECTION else None
 
 
 def _passage(b: BlocTrouve) -> Passage:
@@ -154,10 +234,16 @@ def rediger(d: DemandeSection, recherche: Recherche, redacteur: Redacteur, filtr
             utilisateur: str = "") -> Brouillon:
     contexte = Contexte(activites=d.activites, type_ouvrage=d.type_ouvrage, texte=d.objet_marche)
     filtre.types = filtre.types or ["memoire", "reference"]
-    trouves = recherche.chercher(requete_section(d), filtre, k=max(d.k, 1) + 4, contexte=contexte)
-    br = Brouillon(titre=d.titre, moteur=redacteur.nom)
+    themes, cout_themes, panne_themes = sous_themes(d, getattr(recherche.reclasseur, "redacteur", None) or redacteur, journal, utilisateur)
+    requetes = requetes_section(d, themes)
+    trouves = _reunir([recherche.chercher(q, filtre, k=max(d.k, 1) + 4, contexte=contexte) for q in requetes])
+    maxi = d.k if len(requetes) == 1 else max(d.k, min(MAX_PASSAGES_ELARGI, d.k + 2 * (len(requetes) - 1)))
+    br = Brouillon(titre=d.titre, moteur=redacteur.nom, recherches=requetes, cout_usd=cout_themes)
+    if panne_themes:
+        br.avertissements.append(f"Sous-thèmes de recherche non proposés par l'IA ({panne_themes[:120]}) : une seule recherche faite.")
     envoyes: list[BlocTrouve] = []
     total = 0
+    sections_vues: set = set()
     for b in trouves:
         info = {"bloc_id": b.id, "document_id": b.document_id, "fichier": b.fichier, "affaire": b.affaire, "annee": b.annee,
                 "page": b.page, "titres": b.chemin_titres, "texte": b.texte, "score": round(b.score, 5), "envoye": False,
@@ -168,10 +254,21 @@ def rediger(d: DemandeSection, recherche: Recherche, redacteur: Redacteur, filtr
             info["motif"] = "jamais transmis (prix ou document protégé)"
         elif b.scores.get("tri_ia") == 0:
             info["motif"] = "jugé hors sujet par l'IA au tri : non transmis à la rédaction"
-        elif len(envoyes) < d.k and total + len(b.texte) <= MAX_CARACTERES:
-            envoyes.append(b)
-            total += len(b.texte)
-            info["envoye"] = True
+        elif (b.document_id, b.section_id) in sections_vues:
+            info["motif"] = "déjà transmis avec son chapitre"
+        elif len(envoyes) < maxi:
+            entier = _chapitre(b, recherche)
+            if entier is not None and _empreinte(entier.texte) in sections_vues:
+                info["motif"] = "même chapitre déjà transmis depuis une autre affaire"
+            else:
+                if entier is not None and total + len(entier.texte) <= MAX_CARACTERES:
+                    b = entier
+                    info["texte"], info["chapitre_entier"] = b.texte, True
+                    sections_vues |= {(b.document_id, b.section_id), _empreinte(b.texte)}
+                if total + len(b.texte) <= MAX_CARACTERES:
+                    envoyes.append(b)
+                    total += len(b.texte)
+                    info["envoye"] = True
         br.passages.append(info)
     if not envoyes:
         br.statut = "passages_seuls"
@@ -190,7 +287,7 @@ def rediger(d: DemandeSection, recherche: Recherche, redacteur: Redacteur, filtr
     journal.ecrire(utilisateur=utilisateur, usage="brouillon", section=d.titre, moteur=redacteur.nom, externe=redacteur.externe,
                    passages=[p.ref for p in passages], fichiers=sorted({b.fichier for b in envoyes}),
                    caracteres=sum(len(p.texte) for p in passages), cout_usd=round(rep.cout_usd, 4), erreur=rep.erreur)
-    br.cout_usd = rep.cout_usd
+    br.cout_usd += rep.cout_usd
     if rep.erreur:
         br.statut, br.erreur = "erreur", rep.erreur
         return br

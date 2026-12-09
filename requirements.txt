@@ -1,6 +1,7 @@
 pydantic>=2.6
 pypdfium2>=4.30        # lecture rapide des PDF (Apache/BSD) ; Docling en priorité s'il est installé
 Pillow>=10.1           # image des pages scannées, pour l'OCR
+xlrd>=2.0              # anciens fichiers Excel (.xls) lus directement, sans LibreOffice
 python-docx>=1.1
 openpyxl>=3.1
 rank-bm25>=0.2.2
