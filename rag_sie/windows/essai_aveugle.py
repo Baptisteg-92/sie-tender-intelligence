@@ -169,7 +169,11 @@ def essai_affaire(nom: str, c, memoire: tuple[Path, str], moteur, journal=None, 
         if s["exigences"]:
             L.append("  Éléments attendus par l'acheteur : " + " ; ".join(s["exigences"]))
         sources = Counter(p.get("affaire", "?") for p in envoyes)
+        if len(br.recherches) > 1:
+            L.append(f"  Recherches dans les archives : {len(br.recherches)} (le chapitre, puis : "
+                     + " ; ".join(r.split(" : ", 1)[-1][:70] for r in br.recherches[1:]) + ")")
         L.append("  Affaires utilisées : " + (" ; ".join(f"{a[:40]} ({n})" for a, n in sources.most_common()) or "aucune"))
+        L += [f"  ! {x}" for x in br.avertissements]
         if not br.texte:
             L.append(f"  PAS DE BROUILLON : {br.erreur or 'aucun passage trouvé dans les archives restantes'}")
             blocs.append("\n".join(L))
