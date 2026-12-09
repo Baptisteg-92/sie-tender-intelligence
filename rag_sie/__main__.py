@@ -5,6 +5,8 @@
     python -m rag_sie etat
     python -m rag_sie chercher "gestion des déchets" [--groupes "SIE\\BE"] [-k 8] [--mode hybride]
     python -m rag_sie rediger "Gestion des déchets de chantier" [--exigence "..."] [--objet "..."]
+    python -m rag_sie controler memoire.docx --points points.txt [--objet "..."] [--sortie controle.txt]
+        (points.txt : un critère par ligne « intitulé ; pondération », sous-critères en retrait, exigences précédées de « ! »)
     python -m rag_sie evaluer jeu.json [-k 5]
     python -m rag_sie comparer sections.json --moteurs openai anthropic [--sortie comparaison]
     python -m rag_sie servir [--hote 0.0.0.0] [--port 8600]
@@ -53,6 +55,12 @@ def main(argv: list[str] | None = None) -> int:
         else:
             c.add_argument("--exigence", action="append", default=[])
             c.add_argument("--objet", default="")
+    ct = sub.add_parser("controler", help="relire un mémoire face aux critères et exigences de l'acheteur")
+    ct.add_argument("memoire")
+    ct.add_argument("--points", required=True)
+    ct.add_argument("--objet", default="")
+    ct.add_argument("--sortie")
+    ct.add_argument("--utilisateur")
     e = sub.add_parser("evaluer")
     e.add_argument("jeu")
     e.add_argument("-k", type=int, default=5)
@@ -104,6 +112,20 @@ def main(argv: list[str] | None = None) -> int:
         for a in br.avertissements:
             print("  !", a)
         return 0
+    if args.cmd == "controler":
+        from pathlib import Path
+
+        from .controle import controler, lire_points
+        from .lecture import lire
+        lu = lire(Path(args.memoire))
+        memoire = "\n\n".join(t for _, t in lu.pages)
+        ctl = controler(memoire, lire_points(Path(args.points).read_text(encoding="utf-8-sig")), m.redacteur, m.journal,
+                        args.utilisateur or getpass.getuser(), args.objet)
+        texte = ctl.texte()
+        if args.sortie:
+            Path(args.sortie).write_text(texte, encoding="utf-8")
+        print(texte)
+        return 1 if ctl.erreur else 0
     if args.cmd == "evaluer":
         from .evaluation import charger_jeu, evaluer, tableau
         print(tableau(evaluer(m.recherche, charger_jeu(args.jeu), k=args.k)))

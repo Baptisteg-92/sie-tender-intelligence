@@ -52,6 +52,7 @@ class Champ(BaseModel):
     statut: Statut = Statut.A_VERIFIER
     methode: str = "regle"  # regle | llm | llm_correction | saisie
     valeur_avant: Optional[str] = None  # valeur remplacée par la relecture de l'IA (à valider par SIE)
+    lecture_ia: Optional[str] = None    # confirme | complete | corrige : ce que la lecture de l'IA a donné sur ce champ
 
     @classmethod
     def absent(cls) -> "Champ":
@@ -105,6 +106,8 @@ class Exigence(BaseModel):
     texte: str
     source: Source
     statut: Statut = Statut.EXTRAIT
+    methode: str = "regle"         # regle | llm (point de vigilance relevé par l'IA, citation vérifiée)
+    resume: Optional[str] = None   # le point en une phrase (IA) ; « texte » reste la phrase exacte de la pièce
 
 
 class Critere(BaseModel):
@@ -114,6 +117,7 @@ class Critere(BaseModel):
     sous_criteres: list["Critere"] = Field(default_factory=list)
     source: Optional[Source] = None
     statut: Statut = Statut.EXTRAIT
+    methode: str = "regle"  # regle | llm
 
 
 class PieceAFournir(BaseModel):
@@ -125,6 +129,7 @@ class PieceAFournir(BaseModel):
     document_propose: Optional[str] = None  # document d'archive proposé
     validite: Optional[date] = None
     statut: Statut = Statut.EXTRAIT
+    methode: str = "regle"  # regle | llm
 
 
 class FicheRenseignement(BaseModel):
@@ -420,6 +425,7 @@ class Consultation(BaseModel):
     reponses_ia: list[ReponseIA] = Field(default_factory=list)
     references: list[ReferenceProposee] = Field(default_factory=list)
     cadre_reponse: Optional[Source] = None  # pièce où l'acheteur impose le plan du mémoire
+    lecture_ia: Optional[dict] = None  # bilan de la lecture du dossier par l'IA (voir ia_lecture.BilanLecture)
     pieces_jointes_memoire: list[str] = Field(default_factory=list)  # planning, notes de calcul, synoptiques (hors outil)
     # suivi multi-consultations
     responsable: Optional[str] = None

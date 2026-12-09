@@ -7,7 +7,8 @@
      de normes, les noms de matériels ;
    - par le sens (vecteurs bge-m3) : trouve « chauffage urbain » pour « réseau de chaleur » ;
 3. fusion des deux classements (RRF : chaque liste vote selon le rang, pas selon le score brut) ;
-4. reclassement facultatif par un modèle local plus fin ;
+4. tri facultatif des 30 meilleurs candidats : par l'IA (SIE_RAG_RECLASSEUR=ia, voir tri.py), qui lit chaque
+   passage avec le nom de son affaire et le note de 0 à 3, ou par un modèle local plus fin ;
 5. léger bonus aux passages de la même activité, du même type d'ouvrage, et récents
    (de l'ordre d'une ou deux places de classement : il départage, il ne renverse pas) ;
 6. diversité : au plus 2 passages par affaire, et les paragraphes recopiés d'un mémoire à l'autre
@@ -28,6 +29,11 @@ K_RRF = 60
 # il ne fait pas passer un passage moyen devant un passage nettement meilleur.
 UNITE_RRF = 1 / (K_RRF + 1) - 1 / (K_RRF + 3)
 UNITE_RECLASSEMENT = 0.25
+# Tri par l'IA : la note (0 à 3) décide ; à note égale, le rang de la fusion départage (au plus 0,5 point),
+# puis le bonus de contexte (au plus 0,25 point : l'IA a déjà vu l'affaire d'origine et la demande).
+N_TRI = 30
+POIDS_RANG_TRI = 0.5
+UNITE_TRI_IA = 0.1
 
 
 @dataclass
@@ -90,14 +96,27 @@ class Recherche:
         contexte = contexte or Contexte()
         requete_sens = f"{requete}\n{contexte.texte}".strip() if contexte.texte else None
         cands = self.candidats(requete, filtre, 40, mode, requete_sens)
-        if self.reclasseur and cands:
-            sc = self.reclasseur.scores(requete, [f"{b.chemin_titres}\n{b.texte}" for b in cands[:30]])
+        unite = UNITE_RRF
+        if self.reclasseur and cands and hasattr(self.reclasseur, "noter"):
+            from .tri import NOTE_NEUTRE
+            login = getattr(filtre.utilisateur, "login", "") if filtre.utilisateur else ""
+            notes = self.reclasseur.noter(requete, cands[:N_TRI], contexte.texte, login)
+            if notes is not None:   # sinon l'IA n'a pas répondu : on garde le classement de la fusion
+                for rang, b in enumerate(cands):
+                    if rang < N_TRI:
+                        b.scores["tri_ia"] = notes.get(b.id)
+                        b.score = notes.get(b.id, NOTE_NEUTRE) + POIDS_RANG_TRI * (1 - rang / N_TRI)
+                    else:
+                        b.score = -1.0 - rang / len(cands)
+                unite = UNITE_TRI_IA
+        elif self.reclasseur and cands:
+            sc = self.reclasseur.scores(requete, [f"{b.chemin_titres}\n{b.texte}" for b in cands[:N_TRI]])
             for b, s in zip(cands, sc):
                 b.scores["reclassement"] = round(s, 4)
                 b.score = s
-            cands = sorted(cands[:30], key=lambda b: -b.score) + cands[30:]
+            cands = sorted(cands[:N_TRI], key=lambda b: -b.score) + cands[N_TRI:]
+            unite = UNITE_RECLASSEMENT
         annee = date.today().year
-        unite = UNITE_RECLASSEMENT if self.reclasseur else UNITE_RRF
         for b in cands:
             points = 0.0
             if contexte.activites and set(b.activites) & set(contexte.activites):

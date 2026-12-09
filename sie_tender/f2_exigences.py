@@ -19,7 +19,7 @@ I = re.IGNORECASE
 # --- RSE -------------------------------------------------------------------
 RSE: dict[str, list[str]] = {
     "insertion": [r"insertion (?:professionnelle|sociale)", r"parcours d'insertion", r"clause sociale", r"heures? d'insertion", r"personnes? eloignees? de l'emploi"],
-    "dechets": [r"dechets?", r"\btri\b", r"\bsoged\b", r"bordereaux? de suivi", r"valorisation", r"recycl"],
+    "dechets": [r"dechets?", r"\btri\b", r"\bsoged\b", r"bordereaux? de suivi", r"\bvalorisation", r"recycl"],
     "nuisances": [r"nuisances?", r"\bbruit", r"poussieres?", r"chantier (?:a faibles nuisances|propre|vert)"],
     "consommations": [r"consommations? (?:d'energie|d'eau|energetiques?)", r"economies? d'energie", r"sobriete"],
     "deplacements": [r"deplacements?", r"covoiturage", r"transports? en commun", r"vehicules? (?:propres|electriques)"],
@@ -188,12 +188,31 @@ def _criteres_tableau(p: Piece) -> list[Critere]:
     return criteres if len(criteres) >= 2 else []
 
 
+# « CRITERE 1 : Valeur technique (coefficient 60%), jugé… » / « Sous-critère 2 : Méthodologie (60%) »
+_CRITERE_NOMME = re.compile(
+    r"^\s*[-•*–]?\s*(?P<sous>sous[\s-]*)?crit[eè]re\s*(?:n\s*[°o]\s*)?\d{0,2}\s*[:\-–]\s*(?P<intitule>[^\n(:]{3,140}?)\s*"
+    r"\(\s*(?:coefficient|pond[ée]ration|pond[ée]r[ée] [àa])?\s*:?\s*(?P<pond>\d{1,3}(?:[,.]\d{1,2})?)\s*(?:%|points?|pts)\s*\)", I | re.M)
+
+
+def _criteres_nommes(p: Piece) -> list[Critere]:
+    criteres: list[Critere] = []
+    for page in p.pages:
+        for m in _CRITERE_NOMME.finditer(page.texte):
+            c = Critere(intitule=re.sub(r"\s+", " ", m.group("intitule")).strip(" .:-–"), ponderation=float(m.group("pond").replace(",", ".")),
+                        source=source(p, page.numero, page.texte, m.start(), m.end()))
+            if m.group("sous") and criteres:
+                criteres[-1].sous_criteres.append(c)
+            elif not m.group("sous") and not any(normaliser(x.intitule) == normaliser(c.intitule) for x in criteres):
+                criteres.append(c)
+    return criteres if len(criteres) >= 2 else []
+
+
 def extraire_criteres(pieces: list[Piece]) -> list[Critere]:
     criteres: list[Critere] = []
     for p in pieces:
         if p.type != TypePiece.RC or not p.lisible:
             continue
-        criteres = _criteres_tableau(p)
+        criteres = _criteres_nommes(p) or _criteres_tableau(p)
         if criteres:
             break
         for page in p.pages:
