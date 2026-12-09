@@ -307,6 +307,9 @@ class EntrepotSQLite:
                 "blocs": self._q("SELECT count(*) FROM rag_blocs")[0][0],
                 "affaires": self._q("SELECT count(DISTINCT affaire) FROM rag_documents WHERE exclu IS NULL")[0][0]}
 
+    def affaires(self) -> list[str]:
+        return [r[0] for r in self._q("SELECT DISTINCT affaire FROM rag_documents WHERE exclu IS NULL AND affaire IS NOT NULL ORDER BY affaire")]
+
     def fermer(self) -> None:
         self.cx.close()
 
@@ -573,6 +576,9 @@ class EntrepotPostgres:
                 "exclus": self._lire("SELECT count(*) FROM rag_documents WHERE exclu IS NOT NULL")[0][0],
                 "blocs": self._lire("SELECT count(*) FROM rag_blocs")[0][0],
                 "affaires": self._lire("SELECT count(DISTINCT affaire) FROM rag_documents WHERE exclu IS NULL")[0][0]}
+
+    def affaires(self) -> list[str]:
+        return [r[0] for r in self._lire("SELECT DISTINCT affaire FROM rag_documents WHERE exclu IS NULL AND affaire IS NOT NULL ORDER BY affaire")]
 
     def fermer(self) -> None:
         self.cx.close()
