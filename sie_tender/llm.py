@@ -166,6 +166,7 @@ class OllamaLLM:
 class AnthropicLLM:
     externe = True
     contexte_max = 400_000  # caractères, environ 100 000 jetons
+    lecture_max = 900_000   # relecture du dossier entier : environ 250 000 jetons, le modèle en accepte 1 million
 
     def __init__(self, modele: str | None = None, client: Any = None):
         if not externe_autorise():

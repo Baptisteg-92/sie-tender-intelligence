@@ -543,6 +543,46 @@ def test_ancien_excel_lu_sans_libreoffice(monkeypatch, tmp_path):
     assert piece.lisible and "Câble CR1 | ml | 145.5" in piece.pages[0].texte
 
 
+def test_chemins_windows_trop_longs():
+    """17 PDF de l'échantillon réel n'étaient pas lus : chemin de plus de 260 caractères sous Windows."""
+    from rag_sie.lecture import prefixe_long
+
+    long_ = "C:\\Archives\\" + "a" * 250 + "\\plan.pdf"
+    assert prefixe_long(long_, windows=True) == "\\\\?\\" + long_
+    assert prefixe_long("\\\\nas\\archives\\" + "a" * 250, windows=True).startswith("\\\\?\\UNC\\nas\\archives\\")
+    assert prefixe_long("C:\\court.pdf", windows=True) == "C:\\court.pdf"
+    assert prefixe_long(long_, windows=False) == long_
+    assert prefixe_long(prefixe_long(long_, windows=True), windows=True) == prefixe_long(long_, windows=True)
+
+
+def test_tri_par_l_ia_par_defaut_seulement_avec_une_ia_externe(moteur, monkeypatch):
+    import dataclasses
+
+    from rag_sie.moteur import Moteur
+    import rag_sie.redacteurs as redacteurs
+    from rag_sie.tri import ReclasseurIA
+
+    class Externe:
+        nom, externe = "anthropic:claude-haiku-5-5", True
+
+    class Local:
+        nom, externe = "ollama:mistral", False
+
+    def avec(red, reglage):
+        m = Moteur(dataclasses.replace(moteur.config, reclasseur=reglage))
+        monkeypatch.setattr(redacteurs, "redacteur_tri", lambda choix=None: red)
+        return m.reclasseur, m.avertissement_tri
+
+    r, avis = avec(Externe(), "auto")
+    assert isinstance(r, ReclasseurIA) and avis == ""
+    r, avis = avec(Local(), "auto")
+    assert r is None and avis == ""          # par défaut, pas de tri par un modèle local (trop lent) et pas d'alerte
+    r, avis = avec(redacteurs.AucunRedacteur(), "auto")
+    assert r is None and avis == ""
+    r, avis = avec(redacteurs.AucunRedacteur(), "ia")
+    assert r is None and "aucune IA" in avis  # demandé explicitement : on le dit
+
+
 def test_rapport_detaille_les_fichiers_en_erreur():
     from rag_sie.diagnostic import _erreurs_synchro
 

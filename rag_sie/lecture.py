@@ -31,6 +31,23 @@ class Lu:
         return any(t.strip() for _, t in self.pages)
 
 
+def prefixe_long(chemin: str, windows: bool | None = None) -> str:
+    """Sous Windows, un fichier dont le chemin dépasse 260 caractères ne s'ouvre qu'avec le préfixe « \\\\?\\ »
+    (« \\\\?\\UNC\\ » pour un partage réseau). Les archives rangées en sous-dossiers aux noms longs y arrivent vite."""
+    windows = os.name == "nt" if windows is None else windows
+    if not windows or len(chemin) < 248 or chemin.startswith("\\\\?\\"):
+        return chemin
+    if chemin.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + chemin[2:]
+    return "\\\\?\\" + chemin
+
+
+def chemin_long(chemin: Path) -> Path:
+    if os.name != "nt":
+        return chemin
+    return Path(prefixe_long(os.path.abspath(str(chemin))))
+
+
 def _pdf(chemin: Path) -> Lu:
     from .pdf import lire_pdf
 
@@ -146,6 +163,13 @@ def convertir_ancien_format(chemin: Path, dossier: Path) -> Path | None:
     if not exe:
         return None
     cible = _ANCIENS[chemin.suffix.lower()]
+    if str(chemin).startswith("\\\\?\\"):  # chemin trop long pour LibreOffice : il travaille sur une copie au nom court
+        copie = dossier / f"source{chemin.suffix.lower()}"
+        try:
+            shutil.copyfile(chemin, copie)
+        except OSError:
+            return None
+        chemin = copie
     commande = [exe, "--headless", "--norestore", "--nolockcheck", "--convert-to", cible, "--outdir", str(dossier), str(chemin)]
     try:
         commande.insert(1, f"-env:UserInstallation={_profil_libreoffice().resolve().as_uri()}")
@@ -169,6 +193,7 @@ def convertir_ancien_format(chemin: Path, dossier: Path) -> Path | None:
 
 
 def lire(chemin: Path) -> Lu:
+    chemin = chemin_long(chemin)
     ext = chemin.suffix.lower()
     if ext == ".pdf":
         return _pdf(chemin)
