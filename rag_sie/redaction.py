@@ -2,9 +2,11 @@
 
 Déroulé pour une section (ex. « 3.2 Gestion des déchets de chantier », critère valeur technique 40 %) :
 
-1. recherche des meilleurs passages d'anciens mémoires validés, que l'utilisateur a le droit de lire ;
+1. recherche des meilleurs passages d'anciens mémoires validés, que l'utilisateur a le droit de lire :
+   une recherche pour la section entière, et une de plus par élément demandé par l'acheteur ;
 2. on ne garde pour l'IA que les passages « envoyables » (jamais de prix, jamais de document écarté),
-   au plus 8 et 24 000 caractères ;
+   au plus 8 (14 avec les recherches par élément) et 60 000 caractères ; chaque passage retenu est envoyé
+   avec le reste de son chapitre d'origine quand celui-ci est court ;
 3. l'IA rédige un brouillon adapté au nouvel appel d'offres, en citant ses sources, et met
    [À COMPLÉTER : …] partout où il faut une donnée propre à l'affaire (effectifs, noms, dates,
    matériels, quantités) ;
@@ -19,7 +21,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -28,8 +30,14 @@ from .recherche import Contexte, Recherche
 from .redacteurs import Passage, Redacteur
 from .texte import nombres_absents, normaliser
 
-MAX_PASSAGES = 8
-MAX_CARACTERES = 24_000
+MAX_PASSAGES = 8             # pour une seule recherche
+MAX_REQUETES = 6             # la section entière, puis une recherche par élément demandé par l'acheteur
+MAX_PASSAGES_ELARGI = 14     # quand plusieurs recherches sont réunies
+MAX_CARACTERES = 60_000
+MAX_SECTION = 9_000          # un chapitre d'archive plus long n'est pas envoyé en entier : seul le passage trouvé part
+# Essai à l'aveugle du 09/12/2026 (affaire 25 015 rejouée) : avec 8 passages de 300 mots, 13 idées du mémoire réel
+# sur 47 manquaient au brouillon alors que la plupart figuraient dans les archives, quelques paragraphes plus loin
+# dans le même chapitre. D'où les chapitres entiers et la recherche par élément demandé.
 
 CONSIGNE = """Tu aides le bureau d'études de SIE, entreprise d'électricité (courants forts, courants faibles, SSI),
 à rédiger une section du mémoire technique d'une réponse à un appel d'offres public.
@@ -97,6 +105,42 @@ def requete_section(d: DemandeSection) -> str:
     return d.requete or " ".join(x for x in [d.titre, d.critere or "", d.consigne, " ".join(d.exigences[:5])] if x)
 
 
+def requetes_section(d: DemandeSection) -> list[str]:
+    """La recherche pour la section entière, puis une par élément demandé par l'acheteur (s'il y en a au moins deux) :
+    une seule recherche ramène surtout des passages sur le sujet dominant et laisse les autres éléments sans source."""
+    if d.requete or len(d.exigences) < 2:
+        return [requete_section(d)]
+    return [requete_section(d)] + [f"{d.titre} : {e}" for e in d.exigences[:MAX_REQUETES - 1]]
+
+
+def _empreinte(texte: str) -> str:
+    return normaliser(texte)[:240]
+
+
+def _reunir(listes: list[list[BlocTrouve]]) -> list[BlocTrouve]:
+    """Les résultats de plusieurs recherches, à tour de rôle (le 1er de chacune, puis le 2e…), sans doublon."""
+    out, vus = [], set()
+    for rang in range(max((len(x) for x in listes), default=0)):
+        for liste in listes:
+            if rang < len(liste):
+                b = liste[rang]
+                cles = {b.id, _empreinte(b.texte)}
+                if not cles & vus:
+                    vus |= cles
+                    out.append(b)
+    return out
+
+
+def _chapitre(b: BlocTrouve, recherche: Recherche) -> BlocTrouve | None:
+    """Le passage remplacé par son chapitre d'origine entier, si celui-ci est plus long que le passage et assez court."""
+    try:
+        s = recherche.section_complete(b)
+    except Exception:
+        return None
+    texte = (s or {}).get("texte") or ""
+    return replace(b, texte=texte) if len(b.texte) < len(texte) <= MAX_SECTION else None
+
+
 def _passage(b: BlocTrouve) -> Passage:
     titre = f"{b.affaire}/{b.fichier.split('/')[-1]} p.{b.page}" + (f" — {b.chemin_titres}" if b.chemin_titres else "")
     return Passage(ref=str(b.id), titre=titre, texte=b.texte)
@@ -154,10 +198,13 @@ def rediger(d: DemandeSection, recherche: Recherche, redacteur: Redacteur, filtr
             utilisateur: str = "") -> Brouillon:
     contexte = Contexte(activites=d.activites, type_ouvrage=d.type_ouvrage, texte=d.objet_marche)
     filtre.types = filtre.types or ["memoire", "reference"]
-    trouves = recherche.chercher(requete_section(d), filtre, k=max(d.k, 1) + 4, contexte=contexte)
+    requetes = requetes_section(d)
+    trouves = _reunir([recherche.chercher(q, filtre, k=max(d.k, 1) + 4, contexte=contexte) for q in requetes])
+    maxi = d.k if len(requetes) == 1 else max(d.k, min(MAX_PASSAGES_ELARGI, d.k + 2 * (len(requetes) - 1)))
     br = Brouillon(titre=d.titre, moteur=redacteur.nom)
     envoyes: list[BlocTrouve] = []
     total = 0
+    sections_vues: set = set()
     for b in trouves:
         info = {"bloc_id": b.id, "document_id": b.document_id, "fichier": b.fichier, "affaire": b.affaire, "annee": b.annee,
                 "page": b.page, "titres": b.chemin_titres, "texte": b.texte, "score": round(b.score, 5), "envoye": False,
@@ -168,10 +215,21 @@ def rediger(d: DemandeSection, recherche: Recherche, redacteur: Redacteur, filtr
             info["motif"] = "jamais transmis (prix ou document protégé)"
         elif b.scores.get("tri_ia") == 0:
             info["motif"] = "jugé hors sujet par l'IA au tri : non transmis à la rédaction"
-        elif len(envoyes) < d.k and total + len(b.texte) <= MAX_CARACTERES:
-            envoyes.append(b)
-            total += len(b.texte)
-            info["envoye"] = True
+        elif (b.document_id, b.section_id) in sections_vues:
+            info["motif"] = "déjà transmis avec son chapitre"
+        elif len(envoyes) < maxi:
+            entier = _chapitre(b, recherche)
+            if entier is not None and _empreinte(entier.texte) in sections_vues:
+                info["motif"] = "même chapitre déjà transmis depuis une autre affaire"
+            else:
+                if entier is not None and total + len(entier.texte) <= MAX_CARACTERES:
+                    b = entier
+                    info["texte"], info["chapitre_entier"] = b.texte, True
+                    sections_vues |= {(b.document_id, b.section_id), _empreinte(b.texte)}
+                if total + len(b.texte) <= MAX_CARACTERES:
+                    envoyes.append(b)
+                    total += len(b.texte)
+                    info["envoye"] = True
         br.passages.append(info)
     if not envoyes:
         br.statut = "passages_seuls"
