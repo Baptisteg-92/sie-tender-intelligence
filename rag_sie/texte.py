@@ -51,9 +51,11 @@ def _forme(n: str) -> str:
 def nombres_absents(texte: str, sources: list[str]) -> list[str]:
     """Nombres écrits par l'IA qu'on ne retrouve dans aucune source : signe d'un calcul ou d'une invention.
 
-    Les numéros de 1 à 9 isolés (listes, « 2 lots ») et les références de type [3] sont tolérés."""
+    Les numéros de 1 à 9 isolés (listes, « 2 lots »), les références de type [3] et la numérotation des titres
+    en début de ligne, suivie d'une majuscule (« ### 1.2 Maintien du service », « 2.3. Déchets »), sont tolérés."""
     vus = {_forme(n) for src in sources for n in _NOMBRE.findall(src or "")}
     texte = re.sub(r"\[\d+\]", " ", texte)
+    texte = re.sub(r"(?m)^[ \t]*(?:[#>*_-]+[ \t]*)*\d{1,2}(?:\.\d{1,2}){1,3}\.?(?=[ \t*_)/-]+[A-ZÀ-Ý])", " ", texte)
     out = []
     for n in _NOMBRE.findall(texte):
         f = _forme(n)

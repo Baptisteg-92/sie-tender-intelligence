@@ -931,3 +931,9 @@ def test_sous_themes_proposes_par_l_ia(moteur):
     br = rediger(d, moteur.recherche, panne, Filtre(utilisateur=BE), moteur.journal, BE.login)
     assert len(br.recherches) == 1 and br.statut == "propose" and any("Sous-thèmes" in x for x in br.avertissements)
     assert sous_themes(d, AucunRedacteur()) == ([], 0.0, None)
+
+
+def test_numerotation_des_titres_n_est_pas_un_nombre_invente():
+    from rag_sie.texte import nombres_absents
+    texte = "## 1. Méthode\n### 1.2 Maintien du service\n**2.3 Déchets**\n- 3.4. Suivi\nNous prévoyons 12.5 jours et 85 dB.\n1.5 fois plus"
+    assert nombres_absents(texte, ["85 dB"]) == ["12.5", "1.5"]
