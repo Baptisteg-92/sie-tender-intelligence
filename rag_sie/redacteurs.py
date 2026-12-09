@@ -59,6 +59,7 @@ class Reponse:
     citations: list[Citation] = field(default_factory=list)
     cout_usd: float = 0.0
     erreur: str | None = None
+    donnees: dict | None = None   # réponse structurée (tri des passages, contrôle du mémoire)
 
 
 class Redacteur(Protocol):
@@ -66,6 +67,24 @@ class Redacteur(Protocol):
     externe: bool
 
     def rediger(self, consigne: str, question: str, passages: list[Passage]) -> Reponse: ...
+
+    def structurer(self, consigne: str, contenu: str, schema: dict, max_tokens: int = 8000,
+                   effort: str | None = None) -> Reponse: ...
+
+
+CONSIGNE_OBJET_JSON = "\nRéponds uniquement par un objet JSON valide, sans texte avant ni après."
+
+
+def extraire_json(texte: str) -> dict | None:
+    """Objet JSON contenu dans une réponse, même entouré de texte ou de balises ```json."""
+    m = re.search(r"\{.*\}", texte or "", re.DOTALL)
+    if not m:
+        return None
+    try:
+        obj = json.loads(m.group(0))
+    except ValueError:
+        return None
+    return obj if isinstance(obj, dict) else None
 
 
 def externe_autorise() -> bool:
@@ -83,6 +102,9 @@ class AucunRedacteur:
     def rediger(self, consigne: str, question: str, passages: list[Passage]) -> Reponse:
         return Reponse("", erreur="Rédaction automatique désactivée (SIE_LLM=aucun) : les passages sont proposés sans brouillon.")
 
+    def structurer(self, consigne: str, contenu: str, schema: dict, max_tokens: int = 8000, effort: str | None = None) -> Reponse:
+        return Reponse("", erreur="Aucune IA configurée (SIE_LLM=aucun).")
+
 
 # --- Claude (API Anthropic ou Bedrock) ---------------------------------------------------
 class _Claude:
@@ -91,7 +113,9 @@ class _Claude:
     def __init__(self, client: Any, modele: str, serveur_fallback: bool):
         self.client, self.modele = client, modele
         self.effort = os.getenv("SIE_LLM_EFFORT", "medium")
-        self._fallback = serveur_fallback
+        # Pas de relance côté serveur pour les modèles Haiku.
+        self._fallback = serveur_fallback and "haiku" not in modele
+        self._format = True   # sortie JSON garantie par un schéma ; coupé si la plateforme le refuse
 
     def cout(self, usage: Any) -> float:
         e, s = TARIFS.get(self.modele, (2.2, 11.0))
@@ -133,6 +157,34 @@ class _Claude:
         if getattr(rep, "stop_reason", None) == "max_tokens":
             texte += "\n\n[À COMPLÉTER : brouillon interrompu, trop long]"
         return Reponse(texte, cites, cout_usd=self.cout(rep.usage))
+
+    def structurer(self, consigne: str, contenu: str, schema: dict, max_tokens: int = 8000, effort: str | None = None) -> Reponse:
+        """Réponse en JSON conforme au schéma. Si la plateforme refuse le schéma, même demande sans lui :
+        la consigne impose déjà le JSON et la réponse est relue de façon tolérante."""
+        args = dict(model=self.modele, max_tokens=max_tokens, system=consigne + CONSIGNE_OBJET_JSON,
+                    messages=[{"role": "user", "content": contenu}])
+        rep = None
+        for avec_schema in ([True, False] if self._format else [False]):
+            sortie: dict = {"effort": effort or self.effort}
+            if avec_schema:
+                sortie["format"] = {"type": "json_schema", "schema": schema}
+            try:
+                rep = self._appel(output_config=sortie, **args)
+                break
+            except Exception as e:
+                if avec_schema and any(m in str(e).lower() for m in ("format", "schema", "output_config")):
+                    self._format = False
+                    continue
+                return Reponse("", erreur=f"Appel à l'IA impossible : {type(e).__name__} {str(e)[:300]}")
+        cout = self.cout(rep.usage)
+        if getattr(rep, "stop_reason", None) == "refusal":
+            return Reponse("", cout_usd=cout, erreur="L'IA a refusé cette demande.")
+        texte = "".join(b.text for b in rep.content if getattr(b, "type", "") == "text")
+        obj = extraire_json(texte)
+        if obj is None:
+            raison = " (réponse interrompue, trop longue)" if getattr(rep, "stop_reason", None) == "max_tokens" else ""
+            return Reponse(texte, cout_usd=cout, erreur=f"Réponse de l'IA inexploitable{raison}.")
+        return Reponse(texte, cout_usd=cout, donnees=obj)
 
 
 class AnthropicRedacteur(_Claude):
@@ -241,6 +293,26 @@ class OpenAIRedacteur:
             texte += "\n\n[À COMPLÉTER : brouillon interrompu, trop long]"
         return Reponse(texte, _citations_json(obj, len(passages)), cout_usd=cout)
 
+    def structurer(self, consigne: str, contenu: str, schema: dict, max_tokens: int = 8000, effort: str | None = None) -> Reponse:
+        try:
+            rep = self.client.responses.create(
+                model=self.modele, instructions=consigne + CONSIGNE_OBJET_JSON, input=contenu,
+                text={"format": {"type": "json_schema", "name": "reponse", "schema": schema, "strict": True}},
+                reasoning={"effort": effort or self.effort}, max_output_tokens=max_tokens, store=False)
+        except Exception as e:
+            return Reponse("", erreur=f"Appel à l'IA impossible : {type(e).__name__} {str(e)[:300]}")
+        cout = self.cout(getattr(rep, "usage", None))
+        for item in getattr(rep, "output", None) or []:
+            for c in getattr(item, "content", None) or []:
+                if getattr(c, "type", "") == "refusal":
+                    return Reponse("", cout_usd=cout, erreur="L'IA a refusé cette demande.")
+        texte = getattr(rep, "output_text", "") or ""
+        obj = extraire_json(texte)
+        if obj is None:
+            raison = " (réponse interrompue, trop longue)" if getattr(rep, "status", "") == "incomplete" else ""
+            return Reponse(texte, cout_usd=cout, erreur=f"Réponse de l'IA inexploitable{raison}.")
+        return Reponse(texte, cout_usd=cout, donnees=obj)
+
 
 # --- Modèle local (Ollama) -----------------------------------------------------------------
 class OllamaRedacteur:
@@ -272,6 +344,19 @@ class OllamaRedacteur:
             return Reponse("", erreur="Réponse du modèle local inexploitable.")
         return Reponse(obj["texte"], _citations_json(obj, len(passages)))
 
+    def structurer(self, consigne: str, contenu: str, schema: dict, max_tokens: int = 8000, effort: str | None = None) -> Reponse:
+        consigne += CONSIGNE_OBJET_JSON + "\nSchéma attendu : " + json.dumps(schema, ensure_ascii=False)
+        req = urllib.request.Request(f"{self.url}/api/chat", headers={"Content-Type": "application/json"}, data=json.dumps(
+            {"model": self.modele, "stream": False, "format": "json", "options": {"temperature": 0},
+             "messages": [{"role": "system", "content": consigne}, {"role": "user", "content": contenu}]}).encode())
+        try:
+            with urllib.request.urlopen(req, timeout=900) as r:
+                texte = json.loads(r.read()).get("message", {}).get("content", "")
+        except Exception as e:
+            return Reponse("", erreur=f"Modèle local injoignable ({self.url}) : {e}")
+        obj = extraire_json(texte)
+        return Reponse(texte, donnees=obj) if obj is not None else Reponse(texte, erreur="Réponse du modèle local inexploitable.")
+
 
 def redacteur(choix: str | None = None) -> Redacteur:
     """« openai », « anthropic », … ou « moteur:modèle » (ex. openai:gpt-6.2-astra) pour comparer deux modèles."""
@@ -287,3 +372,17 @@ def redacteur(choix: str | None = None) -> Redacteur:
     if nom == "ollama":
         return OllamaRedacteur(modele)
     return AucunRedacteur()
+
+
+# Modèle rapide et peu coûteux de chaque fournisseur, pour le tri des passages (une note par passage).
+MODELE_TRI = {"openai": "gpt-6-luna", "gpt": "gpt-6-luna", "anthropic": "claude-haiku-5-5", "claude": "claude-haiku-5-5",
+              "bedrock": "anthropic.claude-haiku-5-5"}
+
+
+def redacteur_tri(choix: str | None = None) -> Redacteur:
+    """IA du tri des passages : SIE_LLM_TRI (« moteur » ou « moteur:modèle ») ; à défaut le fournisseur de SIE_LLM
+    avec son modèle rapide, ou le modèle de SIE_LLM_MODELE_TRI."""
+    choix = (choix or os.getenv("SIE_LLM_TRI") or os.getenv("SIE_LLM", "aucun")).strip()
+    nom, _, modele = choix.partition(":")
+    modele = modele or os.getenv("SIE_LLM_MODELE_TRI") or MODELE_TRI.get(nom.lower())
+    return redacteur(f"{nom}:{modele}" if modele else nom)

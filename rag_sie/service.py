@@ -6,6 +6,7 @@
     POST /search                 passages d'archives pour une requête, filtrés par les droits
     POST /similaires             affaires passées les plus proches d'une description
     POST /draft                  brouillon de section cité (ou passages seuls si l'IA est désactivée)
+    POST /control                contrôle d'un mémoire face aux critères et exigences de l'acheteur
     GET  /documents/{id}         fiche d'un document autorisé (sections, métadonnées, chemin sur le partage)
     GET  /journal                derniers envois à l'IA de rédaction (profils autorisés)
 
@@ -72,6 +73,20 @@ class RequeteBrouillon(BaseModel):
     type_ouvrage: Optional[str] = None
     requete: Optional[str] = None
     k: int = Field(8, ge=1, le=12)
+    controler: bool = False
+
+
+class PointControle(BaseModel):
+    texte: str = Field(min_length=2, max_length=2000)
+    nature: str = Field("critere", pattern="^(critere|sous_critere|exigence)$")
+    poids: Optional[float] = None
+    ref: str = ""
+
+
+class RequeteControle(BaseModel):
+    memoire: str = Field(min_length=20, max_length=400_000)
+    points: list[PointControle] = Field(min_length=1, max_length=60)
+    objet_marche: str = ""
 
 
 def creer_app(moteur: Moteur | None = None, planifier: bool = True) -> FastAPI:
@@ -168,6 +183,17 @@ def creer_app(moteur: Moteur | None = None, planifier: bool = True) -> FastAPI:
         for p in d["passages"]:
             p["chemin_partage"] = chemin_partage(cfg.archives, p["fichier"])
         return d
+
+    @app.post("/control")
+    def control(req: RequeteControle, u: Utilisateur = Depends(utilisateur)):
+        from .controle import Point, controler
+
+        try:
+            red = moteur.redacteur
+        except ErreurAutorisation as e:
+            raise HTTPException(403, str(e))
+        ctl = controler(req.memoire, [Point(**p.model_dump()) for p in req.points], red, moteur.journal, u.login, req.objet_marche)
+        return {**ctl.dict(), "compte": ctl.compte()}
 
     @app.get("/documents/{document_id}")
     def document(document_id: int, u: Utilisateur = Depends(utilisateur)):
