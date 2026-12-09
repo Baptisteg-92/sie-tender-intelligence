@@ -24,9 +24,12 @@ class FauxRedacteur:
     nom, externe = "faux", True
 
     def __init__(self):
-        self.recus = []
+        self.recus, self.demandes_g2 = [], []
 
     def rediger(self, consigne, question, passages):
+        if not passages:        # consigne du groupe 2 : les sources sont dans la demande, pas en pièces jointes
+            self.demandes_g2.append(question)
+            return Reponse("Nous mettons en place une équipe dédiée et encadrée. [S1] [À COMPLÉTER : effectif]", [], cout_usd=0.02)
         self.recus += passages
         vrai = " ".join(passages[0].texte.split()[:10])
         return Reponse(f"Nous mettons en place une équipe dédiée et encadrée. {vrai} [À COMPLÉTER : effectif]",
@@ -104,3 +107,71 @@ def test_essai_a_l_aveugle(tmp_path):
     assert "BILAN : 6 idées relevées dans le mémoire réel, dont 2 reprise(s), 2 absente(s), 2 à vérifier." in texte
     assert re.search(r"coût 0\.10 \$", texte)                       # 2 brouillons à 0,02 et 2 comparaisons à 0,03
     assert "Terminé. Coût estimé" in (sortie / "essai_aveugle_suivi.txt").read_text(encoding="utf-8")
+
+
+FAUX_GROUPE2 = {
+    "analyse_dce.py": """TEXTE_LISIBLE = {'.pdf', '.docx', '.txt'}
+def classer(chemin): return 'RC' if 'rc' in chemin.lower() else 'AUTRE'
+def detecter_lot(chemin): return None
+""",
+    "redaction_ia.py": """import analyse_dce
+TYPES_DCE_UTILES = {'RC', 'CCTP'}
+def decouper(pages, source, origine, taille=900):
+    return [{'texte': p, 'source': source, 'page': i, 'origine': origine} for i, p in enumerate(pages, 1) if p.strip()]
+class IndexBM25:
+    def __init__(self, extraits): self.extraits = extraits
+def rediger(fournisseur, index, critere, consignes='', lot=None, longueur=450):
+    ex = [e for e in index.extraits if e['origine'] == 'archive'][:6] + [e for e in index.extraits if e['origine'] == 'dce'][:5]
+    demande = f"{critere['libelle']} {consignes} {longueur} mots " + ' '.join(e['texte'][:300] for e in ex)
+    r = fournisseur.generer('CONSIGNE GROUPE 2', demande)
+    return {'texte': r['texte'], 'caracteres_envoyes': len(demande),
+            'sources': [{'id': f'S{i}', 'origine': e['origine'], 'fichier': e['source'], 'page': e['page']} for i, e in enumerate(ex, 1)],
+            'controle': {'sources_citees': ['S1'], 'sources_inconnues': [], 'paragraphes_sans_source': [], 'chiffres_non_sources': [],
+                         'a_completer': 1}}
+""",
+}
+
+
+def test_methode_du_groupe2_dans_les_memes_conditions(tmp_path):
+    """Leur rédaction rejouée sur la même affaire : mêmes affaires cachées, même IA, même comparaison. Le code du
+    groupe 2 est remplacé ici par un double de même forme ; SIE_GROUPE2_CODE=dossier fait tourner le vrai."""
+    import os
+    import sys
+    code = Path(os.environ["SIE_GROUPE2_CODE"]) if os.getenv("SIE_GROUPE2_CODE") else tmp_path / "groupe2"
+    if not os.getenv("SIE_GROUPE2_CODE"):
+        code.mkdir()
+        for nom, texte in FAUX_GROUPE2.items():
+            (code / nom).write_text(texte, encoding="utf-8")
+    archives = tmp_path / "archives"
+    _memoire(archives / "25 10 ANCIENNE" / "6 Dossier de réponse" / "Offre", "Nous affectons une équipe dédiée et encadrée au chantier.")
+    _memoire(archives / "26 99 ESSAI" / "6 Dossier de réponse" / "Offre", f"{REEL} {SECRET}")
+    _memoire(archives / "27 01 FUTUR" / "6 Dossier de réponse" / "Offre", FUTUR)
+    dce = tmp_path / "dce" / "26 99 ESSAI" / "4 DCE"
+    dce.mkdir(parents=True)
+    (dce / "RC reglement.txt").write_text("Règlement de la consultation. Le candidat décrit les moyens humains affectés au chantier. " * 5,
+                                           encoding="utf-8")
+    c = Consultation(dossier="x", criteres=[Critere(intitule="Valeur technique", ponderation=60, sous_criteres=[
+        Critere(intitule="Moyens humains affectés au chantier", ponderation=30, sous_criteres=[Critere(intitule="Habilitations électriques")])])])
+    faux = FauxRedacteur()
+    m = Moteur(ConfigRAG(donnees=tmp_path / "donnees", base=str(tmp_path / "donnees" / "rag.sqlite"), archives=str(archives),
+                         droits="ouverts"), encodeur=EncodeurHachage(), redacteur=faux)
+    assert m.indexeur.synchroniser().statut == "termine"
+    sortie = tmp_path / "resultats"
+    try:
+        code_retour = essai_aveugle.main(["--dce", str(tmp_path / "dce"), "--archives", str(archives), "--sortie", str(sortie),
+                                          "--groupe2", str(code)], llm=object(), moteur=m, analyses={"26 99 ESSAI": c})
+    finally:
+        m.fermer()
+        for nom in ("redaction_ia", "analyse_dce"):
+            sys.modules.pop(nom, None)
+        if str(code) in sys.path:
+            sys.path.remove(str(code))
+    assert code_retour == 0
+    texte = (sortie / "aveugle_groupe2_26_99_ESSAI.txt").read_text(encoding="utf-8")
+    assert "MÉTHODE DE RÉDACTION DU GROUPE 2" in texte and "ERREUR" not in texte and "PAS DE BROUILLON" not in texte
+    assert "affaires disponibles : 1, dont 1 avec un mémoire retrouvé" in texte
+    assert len(faux.demandes_g2) == 1 and "Habilitations électriques" in faux.demandes_g2[0]      # mêmes éléments attendus
+    assert "secret" not in faux.demandes_g2[0] and "turquoise" not in faux.demandes_g2[0]            # affaires cachées jamais lues
+    assert "équipe dédiée et encadrée au chantier" in faux.demandes_g2[0] and not faux.recus      # leur recherche, pas la nôtre
+    assert "[REPRIS] Chef d'équipe habilité" in texte and "BILAN : 3 idées" in texte and "1100 mots" in texte and "1100 mots" in faux.demandes_g2[0]
+    assert "écrit : aveugle_groupe2_26_99_ESSAI.txt" in (sortie / "essai_aveugle_groupe2_suivi.txt").read_text(encoding="utf-8")

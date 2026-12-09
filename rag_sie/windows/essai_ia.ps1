@@ -10,7 +10,8 @@
 #   4. un brouillon de section rédigé après tri, puis relu face aux exigences (brouillon_trie_relu.txt).
 # Avec -Aveugle (LANCER_ESSAI_AVEUGLE.bat), une seule chose : rejouer un appel d'offres passé. Le mémoire rendu à
 # l'époque est caché à l'outil, qui rédige les chapitres à partir des autres affaires ; le brouillon est ensuite
-# comparé au mémoire réellement rendu (aveugle_*.txt).
+# comparé au mémoire réellement rendu (aveugle_*.txt). Avec en plus -Groupe2 DOSSIER (LANCER_ESSAI_AVEUGLE_GROUPE2.bat),
+# c'est la méthode de rédaction du groupe 2 qui est rejouée dans les mêmes conditions (aveugle_groupe2_*.txt).
 # Ce qui est envoyé à l'IA : des pages des dossiers de consultation, le texte des mémoires contrôlés, et des
 # passages d'anciens mémoires. Jamais de prix ni de plan. Chaque envoi est inscrit dans journal_envois.jsonl.
 
@@ -23,6 +24,7 @@ param(
     [string]$Sortie = "",
     [string]$Affaires = "",
     [string]$Analyses = "",
+    [string]$Groupe2 = "",
     [switch]$Aveugle
 )
 
@@ -78,6 +80,7 @@ try {
         $arguments = @((Join-Path $code "rag_sie\windows\essai_aveugle.py"), "--dce", $Dce, "--archives", $Echantillon, "--sortie", $Sortie)
         if ($Affaires) { $arguments += @("--affaires", $Affaires) }
         if ($Analyses -and (Test-Path $Analyses)) { $arguments += @("--analyses", $Analyses) }
+        if ($Groupe2) { $arguments += @("--groupe2", $Groupe2) }
         & $py @arguments
         Write-Host ""
         Write-Host "Terminé. Résultats dans : $Sortie"
