@@ -41,10 +41,12 @@ Tu disposes de passages d'anciens mémoires de SIE. Règles impératives :
   À chaque endroit où une donnée propre à cette affaire est nécessaire, écris [À COMPLÉTER : ce qu'il faut préciser].
 - Réponds point par point aux exigences de l'acheteur listées dans la demande ; si les passages ne permettent pas
   d'en traiter une, écris [À COMPLÉTER : exigence non couverte par les archives] à sa place.
+  Si la demande ne liste aucune exigence, n'écris rien à ce sujet : ni rubrique « Exigences de l'acheteur »,
+  ni liste de sujets que l'acheteur pourrait demander.
 - Ne fais aucun calcul (somme, durée, date, pourcentage) : recopie les nombres tels qu'ils sont écrits ; si un calcul
   serait utile, écris [À COMPLÉTER : calcul à faire par le bureau d'études].
-- Style de SIE : phrases simples, factuelles, à la première personne du pluriel (« nous »), sans superlatifs
-  ni formules publicitaires.
+- Style de SIE : phrases simples, factuelles, à la première personne du pluriel (« nous »), au présent ou au futur,
+  sans superlatifs ni formules publicitaires. Orthographe et conjugaison relues.
 - Écris directement le texte de la section, en français, sans introduction ni commentaire sur ta démarche."""
 
 
@@ -111,6 +113,8 @@ def _question(d: DemandeSection) -> str:
     if d.exigences:
         lignes.append("Exigences et points de vigilance de l'acheteur à traiter :")
         lignes += [f"- {e}" for e in d.exigences]
+    else:
+        lignes.append("Exigences de l'acheteur : aucune n'est listée pour cette section.")
     if d.consigne:
         lignes.append(f"Précision du bureau d'études : {d.consigne}")
     lignes.append("Rédige la section en citant les passages utilisés.")

@@ -43,9 +43,12 @@ def _xlsx(chemin: Path) -> Lu:
 
     wb = load_workbook(chemin, read_only=True, data_only=True)
     lu = Lu()
-    for i, ws in enumerate(wb.worksheets, start=1):
-        lignes = [" | ".join(str(c) for c in row if c is not None) for row in ws.iter_rows(values_only=True)]
-        lu.pages.append((i, f"# Feuille {ws.title}\n" + "\n".join(x for x in lignes if x)))
+    try:
+        for i, ws in enumerate(wb.worksheets, start=1):
+            lignes = [" | ".join(str(c) for c in row if c is not None) for row in ws.iter_rows(values_only=True)]
+            lu.pages.append((i, f"# Feuille {ws.title}\n" + "\n".join(x for x in lignes if x)))
+    finally:
+        wb.close()  # sinon Windows refuse d'effacer le fichier converti depuis un ancien .xls (fichier encore ouvert)
     return lu
 
 

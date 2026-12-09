@@ -470,6 +470,36 @@ def test_fichier_relu_quand_l_outil_arrive(moteur, monkeypatch):
     assert moteur.indexeur.synchroniser().relus == 0               # relu une seule fois
 
 
+def test_scans_relus_seulement_si_l_ocr_lit_vraiment(monkeypatch):
+    """Cas vu sur un poste : Tesseract et le français installés, mais aucune page lue. Les scans passés à côté
+    sont relus quand un essai réel de l'OCR réussit, pas avant, et un scan réellement vide n'est pas relu sans fin."""
+    import rag_sie.indexation as indexation
+    from rag_sie.entrepot import DocumentRAG
+
+    relire = indexation.Indexeur._a_relire
+    doc = lambda chemin, remarque, ocr=False: DocumentRAG(chemin=chemin, sha256="x", taille=1, mtime=1, remarque=remarque, ocr=ocr)  # noqa: E731
+    en_attente = [doc("a/scan.pdf", "OCR en échec sur 3 page(s) : Tesseract a rendu le code 1"),
+                  doc("a/scan.pdf", "OCR limité aux 10 premières pages scannées (SIE_RAG_OCR_PAGES_MAX)."),
+                  doc("a/scan.pdf", "aucun texte extrait")]
+    monkeypatch.setattr(indexation, "ocr_disponible", lambda: True)
+    monkeypatch.setattr(indexation, "essai_ocr", lambda: "ÉCHEC : Tesseract a rendu le code 1")
+    assert not any(relire(d) for d in en_attente)
+    monkeypatch.setattr(indexation, "essai_ocr", lambda: "OK")
+    assert all(relire(d) for d in en_attente)
+    assert not relire(doc("a/scan.pdf", "aucun texte extrait, même par OCR"))
+    assert not relire(doc("a/scan.pdf", "OCR limité aux 10 premières pages scannées (SIE_RAG_OCR_PAGES_MAX).", ocr=True))
+    assert not relire(doc("a/note.docx", "aucun texte extrait"))
+
+
+def test_rapport_detaille_les_fichiers_en_erreur():
+    from rag_sie.diagnostic import _erreurs_synchro
+
+    lignes = _erreurs_synchro(["a/b/prix.xls : BadZipFile File is not a zip file", "a/c/dpgf.xls : BadZipFile File is not a zip file",
+                               "a/plan.pdf : PdfiumError Failed to load document"])
+    assert lignes[1].startswith("  .xls BadZipFile : 2") and "File is not a zip file" in lignes[1]
+    assert lignes[2].startswith("  .pdf PdfiumError : 1") and _erreurs_synchro([]) == []
+
+
 def test_rapport_controle_par_affaire(moteur, tmp_path):
     from rag_sie.diagnostic import rapport
 

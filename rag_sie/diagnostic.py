@@ -68,6 +68,22 @@ def _test_ia() -> str:
     return f"OK ({r.nom}, {duree:.0f} s, coût {rep.cout_usd:.4f} $, {len(rep.texte)} caractères reçus)"
 
 
+def _erreurs_synchro(erreurs: list[str]) -> list[str]:
+    """Fichiers en erreur à la dernière synchronisation, regroupés par extension et type d'erreur, avec un exemple
+    de message par groupe (le message vient du programme, pas du contenu du document)."""
+    groupes: dict[tuple[str, str], list[str]] = {}
+    for e in erreurs:
+        chemin, _, reste = e.partition(" : ")
+        mots = reste.split(None, 1)
+        groupes.setdefault((Path(chemin).suffix.lower() or "?", mots[0] if mots else "?"), []).append(mots[1] if len(mots) > 1 else "")
+    if not groupes:
+        return []
+    lignes = ["Fichiers en erreur à la dernière synchronisation :"]
+    for (ext, genre), messages in sorted(groupes.items(), key=lambda x: -len(x[1])):
+        lignes.append(f"  {ext} {genre} : {len(messages)}" + (f"  (exemple : {messages[0][:120]})" if messages[0] else ""))
+    return lignes
+
+
 def _controle_affaires(docs: list[tuple]) -> list[str]:
     """Ce qui échappe aux règles de classement : sert à repérer, sur de nouvelles archives, les rangements
     que l'outil ne reconnaît pas (pas de mémoire trouvé, année inconnue, beaucoup de fichiers « autre »)."""
@@ -129,20 +145,21 @@ def rapport(m: Moteur, jeu: str | None = None, k: int = 5) -> str:
     lignes += [f"Encodeur : {st['encodeur']} ({st['dimension']} dimensions), base : {st['moteur']}",
                f"Documents indexés : {st['documents']}  |  exclus : {st['exclus']}  |  passages : {st['blocs']}  |  affaires : {st['affaires']}",
                f"Documents scannés (OCR) : {sum(1 for d in lus if d[3])}",
-               f"Documents sans texte : {sum(1 for d in lus if d[5])}", ""]
+               f"Documents avec une remarque de lecture (détail plus bas) : {sum(1 for d in lus if d[5])}", ""]
     lignes.append("Par type : " + ", ".join(f"{t or 'inconnu'} {n}" for t, n in Counter(d[1] for d in lus).most_common()))
     lignes.append("Par année : " + ", ".join(f"{a or 'inconnue'} {n}" for a, n in sorted(Counter(d[2] for d in lus).items(), key=lambda x: str(x[0]))))
     lignes.append("Par extension : " + ", ".join(f"{e} {n}" for e, n in Counter(Path(d[0]).suffix.lower() for d in docs).most_common()))
     lignes.append("Exclusions : " + (", ".join(f"{re.sub(r'[0-9]+', 'N', x)[:60]} {n}" for x, n in Counter(d[4] for d in docs if d[4]).most_common(8)) or "aucune"))
     lignes.append("Remarques de lecture : " + (", ".join(f"{re.sub(r'[0-9]+', 'N', x)[:80]} {n}" for x, n in Counter(d[5] for d in lus if d[5]).most_common(8)) or "aucune"))
     from .lecture import conversion_disponible
-    from .pdf import ocr_disponible
-    lignes.append(f"Outils de lecture : OCR en français {'disponible' if ocr_disponible() else 'ABSENT'}, "
+    from .pdf import essai_ocr, ocr_disponible
+    lignes.append(f"Outils de lecture : OCR en français {'installé, essai sur une image : ' + essai_ocr() if ocr_disponible() else 'ABSENT'}, "
                   f"LibreOffice {'disponible' if conversion_disponible() else 'ABSENT'}")
     synchro = m.etat_synchro.lire()
     cr = synchro.get("compte_rendu") or {}
     if cr:
         lignes.append(f"Dernière synchronisation : {cr.get('statut')} — {str(cr.get('message'))[:300]}")
+        lignes += _erreurs_synchro(cr.get("erreurs") or [])
     lignes += [""] + _controle_affaires(docs)
     lignes += ["", f"Appel de test à l'IA : {_test_ia()}", ""]
     if jeu:
