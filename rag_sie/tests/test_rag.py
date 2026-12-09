@@ -835,3 +835,70 @@ def test_rapport_compare_la_recherche_avec_et_sans_tri(moteur, monkeypatch, tmp_
     assert "tri rapide" in texte and "tri principal" in texte and "4 appel(s), 0 sans réponse exploitable" in texte
     entete = next(l for l in texte.splitlines() if "hybride" in l and "tri rapide" in l and "mots" in l)
     assert len(next(l for l in texte.splitlines() if l.strip().startswith("Q01")).split()) == 6 and entete
+
+
+# --- recherche par élément demandé et chapitres entiers (essai à l'aveugle du 09/12/2026) ---------
+def test_une_recherche_par_element_demande(moteur):
+    from rag_sie.redaction import requetes_section
+    assert len(requetes_section(DemandeSection("Site occupé", exigences=["résidents"]))) == 1
+    assert len(requetes_section(DemandeSection("Site occupé", exigences=["a", "b"], requete="imposée"))) == 1
+    d = DemandeSection("Organisation du chantier", exigences=["Continuité du SSI en site occupé", "Gestion des déchets de chantier",
+                                                              "Colonnes montantes et coordination Enedis"])
+    assert requetes_section(d)[1:] == [f"Organisation du chantier : {e}" for e in d.exigences]
+    vues = []
+    chercher = moteur.recherche.chercher
+    moteur.recherche.chercher = lambda q, *a, **k: (vues.append(q), chercher(q, *a, **k))[1]
+    faux = FauxRedacteur()
+    br = rediger(d, moteur.recherche, faux, Filtre(utilisateur=BE), moteur.journal, BE.login)
+    assert len(vues) == 4
+    envoyes = [p for p in br.passages if p["envoye"]]
+    assert 8 < len(envoyes) <= 14 and len(faux.recu) == len(envoyes)
+    assert len({p["bloc_id"] for p in br.passages}) == len(br.passages)                     # réunis sans doublon
+    assert len({p["texte"][:200] for p in envoyes}) == len(envoyes)
+    assert br.citations[0].verifiee
+
+
+def test_passage_envoye_avec_son_chapitre():
+    from dataclasses import replace
+    from rag_sie.entrepot import BlocTrouve
+    from rag_sie.redaction import MAX_SECTION, _chapitre, _reunir
+    b = BlocTrouve(1, 7, "3", 0, 4, "5 Chantier propre", "Nous trions les déchets à la source.", "a/memoire.pdf", "24 002", 2024, "memoire",
+                   [], None, True, True, "Mémoire")
+    court = "Nous trions les déchets à la source. Aucun outil pneumatique n'est utilisé sur le chantier."
+    assert _chapitre(b, SimpleNamespace(section_complete=lambda x: {"titres": "5", "texte": court})).texte == court
+    assert _chapitre(b, SimpleNamespace(section_complete=lambda x: {"titres": "5", "texte": "x" * (MAX_SECTION + 1)})) is None
+    assert _chapitre(b, SimpleNamespace(section_complete=lambda x: None)) is None
+    autre, copie = replace(b, id=2, texte="Autre paragraphe."), replace(b, id=3, affaire="24 011")
+    assert [x.id for x in _reunir([[b, autre], [copie, autre]])] == [1, 2]                   # même texte dans deux affaires : une fois
+
+
+def test_chapitre_transmis_une_seule_fois(tmp_path):
+    """Deux passages du même chapitre : le chapitre part en entier, une seule fois, et les citations restent vérifiées."""
+    from docx import Document
+    dossier = tmp_path / "archives" / "24 002 Palais" / "6 Dossier de réponse" / "Offre"
+    dossier.mkdir(parents=True)
+    doc = Document()
+    doc.add_heading("5 Charte chantier propre", 1)
+    for i in range(8):
+        doc.add_paragraph(f"Paragraphe {i} : nous trions les déchets de chantier à la source dans des bennes séparées. "
+                          + " ".join(f"mesure{i}_{j} pour la gestion des déchets" for j in range(25)))
+    doc.add_paragraph("Nous n'achetons aucun outil pneumatique, seulement des outils sur batteries.")
+    doc.save(dossier / "SIE Mémoire technique.docx")
+    cfg = ConfigRAG(donnees=tmp_path / "donnees", base=str(tmp_path / "donnees" / "rag.sqlite"), archives=str(tmp_path / "archives"),
+                    droits="ouverts")
+    m = Moteur(cfg, encodeur=EncodeurHachage(), redacteur=AucunRedacteur())
+    try:
+        assert m.indexeur.synchroniser().statut == "termine"
+        class Faux(FauxRedacteur):
+            def rediger(self, consigne, question, passages):
+                self.recu = passages
+                return Reponse("Nous trions les déchets.", [Citation(0, "Nous n'achetons aucun outil pneumatique")])
+        faux = Faux()
+        br = rediger(DemandeSection("Gestion des déchets de chantier"), m.recherche, faux, Filtre(), m.journal)
+        assert len(br.passages) >= 2                                              # le chapitre est découpé en plusieurs passages
+        assert len(faux.recu) == 1 and "aucun outil pneumatique" in faux.recu[0].texte and "Paragraphe 0" in faux.recu[0].texte
+        assert [p.get("chapitre_entier") for p in br.passages if p["envoye"]] == [True]
+        assert all(p["motif"] == "déjà transmis avec son chapitre" for p in br.passages if not p["envoye"])
+        assert br.citations[0].verifiee
+    finally:
+        m.fermer()
