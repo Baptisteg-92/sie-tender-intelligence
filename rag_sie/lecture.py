@@ -68,6 +68,27 @@ def conversion_disponible() -> bool:
     return _soffice() is not None
 
 
+_REGLAGES_LO = """<?xml version="1.0" encoding="UTF-8"?>
+<oor:items xmlns:oor="http://openoffice.org/2001/registry" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+<item oor:path="/org.openoffice.Office.Common/Save/Document"><prop oor:name="LoadPrinter" oor:op="fuse"><value>false</value></prop></item>
+</oor:items>
+"""
+
+
+def _profil_libreoffice() -> Path:
+    """Profil LibreOffice réservé à l'outil : il n'entre pas en conflit avec un LibreOffice ouvert par l'utilisateur,
+    et il ne recharge pas l'imprimante enregistrée dans chaque document (sinon Windows peut afficher une fenêtre
+    « Attente de la connexion de l'imprimante » qui bloque la conversion quand cette imprimante est injoignable)."""
+    import tempfile
+
+    base = Path(os.getenv("SIE_RAG_DONNEES") or tempfile.gettempdir()) / "libreoffice_profil"
+    reglages = base / "user" / "registrymodifications.xcu"
+    if not reglages.exists():
+        reglages.parent.mkdir(parents=True, exist_ok=True)
+        reglages.write_text(_REGLAGES_LO, encoding="utf-8")
+    return base
+
+
 def convertir_ancien_format(chemin: Path, dossier: Path) -> Path | None:
     """Convertit un .doc/.xls/.rtf/.odt en .docx/.xlsx dans `dossier`. None si LibreOffice est absent ou échoue."""
     import subprocess
@@ -76,9 +97,22 @@ def convertir_ancien_format(chemin: Path, dossier: Path) -> Path | None:
     if not exe:
         return None
     cible = _ANCIENS[chemin.suffix.lower()]
+    commande = [exe, "--headless", "--norestore", "--nolockcheck", "--convert-to", cible, "--outdir", str(dossier), str(chemin)]
     try:
-        subprocess.run([exe, "--headless", "--convert-to", cible, "--outdir", str(dossier), str(chemin)],
-                       capture_output=True, timeout=180, check=False)
+        commande.insert(1, f"-env:UserInstallation={_profil_libreoffice().resolve().as_uri()}")
+    except OSError:
+        pass  # dossier de profil non inscriptible : profil habituel de LibreOffice
+    try:
+        proc = subprocess.Popen(commande, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            proc.wait(timeout=180)
+        except subprocess.TimeoutExpired:
+            # Conversion bloquée (fenêtre en attente, fichier abîmé) : on arrête LibreOffice et ses processus fils.
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True, check=False)
+            proc.kill()
+            proc.wait(timeout=30)
+            return None
     except (OSError, subprocess.SubprocessError):
         return None
     sortie = dossier / f"{chemin.stem}.{cible}"
