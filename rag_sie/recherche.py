@@ -7,7 +7,7 @@
      de normes, les noms de matériels ;
    - par le sens (vecteurs bge-m3) : trouve « chauffage urbain » pour « réseau de chaleur » ;
 3. fusion des deux classements (RRF : chaque liste vote selon le rang, pas selon le score brut) ;
-4. tri facultatif des 30 meilleurs candidats : par l'IA (SIE_RAG_RECLASSEUR=ia, voir tri.py), qui lit chaque
+4. tri facultatif des 40 meilleurs candidats : par l'IA (SIE_RAG_RECLASSEUR=ia, voir tri.py), qui lit chaque
    passage avec le nom de son affaire et le note de 0 à 3, ou par un modèle local plus fin ;
 5. léger bonus aux passages de la même activité, du même type d'ouvrage, et récents
    (de l'ordre d'une ou deux places de classement : il départage, il ne renverse pas) ;
@@ -21,7 +21,7 @@ from datetime import date
 
 from .encodeurs import Encodeur, Reclasseur
 from .entrepot import BlocTrouve, Filtre
-from .texte import normaliser
+from .texte import empreinte_passage, normaliser
 from .vocabulaire import etendre
 
 K_RRF = 60
@@ -31,7 +31,8 @@ UNITE_RRF = 1 / (K_RRF + 1) - 1 / (K_RRF + 3)
 UNITE_RECLASSEMENT = 0.25
 # Tri par l'IA : la note (0 à 3) décide ; à note égale, le rang de la fusion départage (au plus 0,5 point),
 # puis le bonus de contexte (au plus 0,25 point : l'IA a déjà vu l'affaire d'origine et la demande).
-N_TRI = 30
+N_TRI = 40   # tous les candidats : avec au plus 2 passages par affaire, les résultats affichés vont souvent puiser
+             # au-delà du 30e candidat ; un passage que l'IA n'a pas vu ne doit pas finir derrière les hors-sujet.
 POIDS_RANG_TRI = 0.5
 UNITE_TRI_IA = 0.1
 
@@ -63,7 +64,7 @@ def fusion_rrf(listes: list[list[tuple[int, float]]], k: int = K_RRF) -> dict[in
 
 
 def _empreinte_texte(t: str) -> str:
-    return normaliser(t)[:240]
+    return empreinte_passage(t)
 
 
 class Recherche:
@@ -106,8 +107,8 @@ class Recherche:
                     if rang < N_TRI:
                         b.scores["tri_ia"] = notes.get(b.id)
                         b.score = notes.get(b.id, NOTE_NEUTRE) + POIDS_RANG_TRI * (1 - rang / N_TRI)
-                    else:
-                        b.score = -1.0 - rang / len(cands)
+                    else:   # non vu par l'IA : sous les passages jugés utiles (note 1 et plus), au-dessus des hors-sujet (0)
+                        b.score = 0.6 + 0.3 * (1 - rang / len(cands))
                 unite = UNITE_TRI_IA
         elif self.reclasseur and cands:
             sc = self.reclasseur.scores(requete, [f"{b.chemin_titres}\n{b.texte}" for b in cands[:N_TRI]])
