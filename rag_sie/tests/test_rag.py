@@ -953,3 +953,22 @@ def test_nom_court_formats_annuaire():
     from rag_sie.droits import _nom_court
     assert _nom_court("SIE\\BE") == _nom_court("CN=BE,OU=Groupes,DC=sie,DC=local") == _nom_court("be@sie.local") == "be"
     assert autorise(Utilisateur("jdupont", ["CN=BE,OU=Groupes,DC=sie,DC=local"]), ["sie\\be", "be"])
+
+
+def test_lecture_par_un_autre_programme(moteur):
+    """Sur le serveur, la lecture complète des archives tourne dans une tâche planifiée, à côté du service :
+    le service doit voir les nouveaux passages sans planter (matrice des vecteurs gardée en mémoire)."""
+    if moteur.config.postgres:
+        pytest.skip("SQLite seulement")
+    from rag_sie.droits import Utilisateur
+    f = lambda: Filtre(utilisateur=Utilisateur("SIE\\jdupont", ["SIE\\BE"]))  # noqa: E731
+    assert moteur.recherche.chercher("colonnes montantes", f(), mode="sens")
+    d = Path(moteur.config.archives) / "2026_affaire_ajoutee_valide"
+    d.mkdir()
+    (d / "memoire_definitif.txt").write_text("1 Géothermie\nNous posons une pompe à chaleur géothermique sur sondes "
+                                            "verticales zorglub.\n" * 3, encoding="utf-8")
+    autre = Moteur(moteur.config, encodeur=EncodeurHachage(), redacteur=AucunRedacteur())
+    assert autre.indexeur.synchroniser().statut == "termine"
+    autre.fermer()
+    r = moteur.recherche.chercher("pompe à chaleur géothermique zorglub", f(), mode="sens")
+    assert r[0].affaire == "2026_affaire_ajoutee_valide"

@@ -16,6 +16,7 @@ Garde-fous :
 """
 from __future__ import annotations
 
+import threading
 import time
 from collections import OrderedDict
 
@@ -67,6 +68,7 @@ class ReclasseurIA:
         self.nom = f"ia:{redacteur.nom}"
         self.appels, self.echecs, self.cout_usd, self.duree_s = 0, 0, 0.0, 0.0
         self._memoire: OrderedDict[tuple, dict[int, float]] = OrderedDict()
+        self._verrou = threading.Lock()   # plusieurs utilisateurs cherchent en même temps
 
     def noter(self, requete: str, blocs: list[BlocTrouve], contexte: str = "", utilisateur: str = "") -> dict[int, float] | None:
         groupes: OrderedDict[str, list[BlocTrouve]] = OrderedDict()
@@ -76,8 +78,9 @@ class ReclasseurIA:
         if not groupes:
             return None
         cle = (requete, contexte, tuple(c[0].id for c in groupes.values()))
-        if cle in self._memoire:
-            return self._memoire[cle]
+        with self._verrou:
+            if cle in self._memoire:
+                return self._memoire[cle]
         envoyes = [copies[0] for copies in groupes.values()]
         corps = "\n\n".join(f"[{i}] {_entete(b)}\n{b.texte[:self.max_caracteres]}" for i, b in enumerate(envoyes, 1))
         demande = f"Demande : {requete}" + (f"\nNouvel appel d'offres : {contexte}" if contexte else "")
@@ -101,9 +104,10 @@ class ReclasseurIA:
             if i in notes:
                 for b in copies:
                     out[b.id] = notes[i]
-        self._memoire[cle] = out
-        if len(self._memoire) > 64:
-            self._memoire.popitem(last=False)
+        with self._verrou:
+            self._memoire[cle] = out
+            if len(self._memoire) > 64:
+                self._memoire.popitem(last=False)
         return out
 
     @staticmethod
