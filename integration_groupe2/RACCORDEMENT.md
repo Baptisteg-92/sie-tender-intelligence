@@ -91,6 +91,9 @@ Environ 30 lignes, rien n'est appliqué chez eux pour l'instant :
    **Option B (retenue)** : appeler `rag.rediger_section(titre=critere['libelle'], critere=critere['code'],
    ponderation=critere.get('poids'), exigences=..., lot=lot, consigne=consignes, ...)` et renvoyer sa réponse à
    l'écran Mémoire ; en cas d'`ErreurRAG`, garder leur rédaction actuelle.
+   **Attention** : un brouillon prend 1 à 3 minutes. La route qui appelle `rediger_section` ou `controler_memoire`
+   doit être déclarée avec `def` (FastAPI la fait alors tourner à part), pas avec `async def` : sinon toute
+   l'application reste figée pour tous les utilisateurs pendant la rédaction. Afficher un message d'attente à l'écran.
    Pour mémoire, **option A** (non retenue) : si `ClientRAG.depuis_environnement()` existe, prendre les
    passages d'archives chez nous au lieu de la catégorie « memoire » :
    ```python

@@ -138,6 +138,7 @@ class EntrepotSQLite:
         self.cx.executescript(_SCHEMA_SQLITE)
         self._verrou = threading.RLock()
         self._matrice: tuple[np.ndarray, np.ndarray] | None = None
+        self._version_matrice = None
         self.encodeur_nom, self.dimension = encodeur_nom, dimension
         _verifier_meta(self._meta_lire(), encodeur_nom, dimension, self._meta_ecrire)
 
@@ -260,12 +261,22 @@ class EntrepotSQLite:
             return []
         tous_ids, matrice = self._matrice_vecteurs()
         pos = np.searchsorted(tous_ids, ids)
+        connus = pos < len(tous_ids)
+        connus[connus] = tous_ids[pos[connus]] == ids[connus]
+        ids, pos = ids[connus], pos[connus]   # passage ajouté entre-temps et absent de la matrice : ignoré
+        if not len(ids):
+            return []
         scores = matrice[pos] @ vecteur.astype(np.float32)
         ordre = np.argsort(-scores)[:k]
         return [(int(ids[i]), float(scores[i])) for i in ordre]
 
     def _matrice_vecteurs(self) -> tuple[np.ndarray, np.ndarray]:
         with self._verrou:
+            # La lecture complète des archives tourne dans un autre programme (tâche planifiée) : la matrice gardée
+            # en mémoire par le service est périmée dès que cet autre programme enregistre un document.
+            version = self.cx.execute("PRAGMA data_version").fetchone()[0]
+            if version != self._version_matrice:
+                self._matrice, self._version_matrice = None, version
             if self._matrice is None:
                 rows = self._q("SELECT id, vecteur FROM rag_blocs WHERE vecteur IS NOT NULL ORDER BY id")
                 ids = np.array([r[0] for r in rows], dtype=np.int64)

@@ -34,7 +34,7 @@ from .encodeurs import Encodeur
 from .entrepot import DocumentRAG
 from .exclusions import envoyable, raison_contenu, raison_exclusion
 from .lecture import chemin_long, conversion_disponible, lire
-from .metadonnees import metadonnees
+from .metadonnees import affaire_de, metadonnees
 from .pdf import essai_ocr, ocr_disponible
 from .texte import normaliser
 
@@ -186,7 +186,7 @@ class Indexeur:
 
     # --- un document ---
     def _document(self, racine: Path, rel: str, p: Path, st: os.stat_result, sha: str) -> tuple[DocumentRAG, list, list]:
-        doc = DocumentRAG(chemin=rel, sha256=sha, taille=st.st_size, mtime=int(st.st_mtime), affaire=rel.split("/")[0])
+        doc = DocumentRAG(chemin=rel, sha256=sha, taille=st.st_size, mtime=int(st.st_mtime), affaire=affaire_de(rel))
         raison = raison_exclusion(rel, self.config.exclusions)
         if raison:
             doc.exclu = raison
