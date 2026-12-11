@@ -192,17 +192,22 @@ Restreindre $confAppli $compte
 Titre "6/8 Lanceurs"
 # Chaque lanceur lit la clé puis ses réglages (lignes CLÉ=valeur), et démarre son programme.
 $charge = "for %%F in (`"$fichierCle`" `"%CONF%`") do for /f `"usebackq eol=# tokens=1,* delims==`" %%a in (%%F) do set `"%%a=%%b`""
+# Les deux lanceurs relancent leur programme 30 s après un arrêt imprévu : le planificateur de Windows ne le fait
+# pas quand le programme s'arrête en erreur après avoir démarré. (ping sert de pause : « timeout » refuse de
+# tourner sans fenêtre.)
 Set-Content "$moteur\demarrer.cmd" -Encoding ASCII -Value @(
     "@echo off", "chcp 65001 >nul", "set `"CONF=$confMoteur`"", $charge,
-    "set `"PATH=$tessDir;C:\Program Files\LibreOffice\program;%PATH%`"", "cd /d `"$moteur\code`"",
-    "`"$pyM`" -m rag_sie servir --hote 127.0.0.1 --port $PortMoteur >> `"$Racine\journaux\moteur.log`" 2>&1")
+    "set `"PATH=$tessDir;C:\Program Files\LibreOffice\program;%PATH%`"", "cd /d `"$moteur\code`"", ":debut",
+    "`"$pyM`" -m rag_sie servir --hote 127.0.0.1 --port $PortMoteur >> `"$Racine\journaux\moteur.log`" 2>&1",
+    "echo %date% %time% arret du moteur, relance dans 30 s >> `"$Racine\journaux\moteur.log`"", "ping -n 31 127.0.0.1 >nul", "goto debut")
 Set-Content "$moteur\lire_archives.cmd" -Encoding ASCII -Value @(
     "@echo off", "chcp 65001 >nul", "set `"CONF=$confMoteur`"", $charge,
     "set `"PATH=$tessDir;C:\Program Files\LibreOffice\program;%PATH%`"", "cd /d `"$moteur\code`"",
     "`"$pyM`" -m rag_sie synchroniser >> `"$Racine\journaux\lecture_archives.log`" 2>&1")
 Set-Content "$appli\demarrer.cmd" -Encoding ASCII -Value @(
-    "@echo off", "chcp 65001 >nul", "set `"CONF=$confAppli`"", $charge, "cd /d `"$codeAppli`"",
-    "`"$pyA`" -m uvicorn server:app --host 0.0.0.0 --port $PortAppli >> `"$Racine\journaux\application.log`" 2>&1")
+    "@echo off", "chcp 65001 >nul", "set `"CONF=$confAppli`"", $charge, "cd /d `"$codeAppli`"", ":debut",
+    "`"$pyA`" -m uvicorn server:app --host 0.0.0.0 --port $PortAppli >> `"$Racine\journaux\application.log`" 2>&1",
+    "echo %date% %time% arret de l'application, relance dans 30 s >> `"$Racine\journaux\application.log`"", "ping -n 31 127.0.0.1 >nul", "goto debut")
 Set-Content "$appli\creer_compte.cmd" -Encoding ASCII -Value @(
     "@echo off", "chcp 65001 >nul", "set `"CONF=$confAppli`"", $charge, "cd /d `"$codeAppli`"",
     "set /p ID=Identifiant du compte : ", "set /p ROLE=Role (admin, charge, lecture) : ",
@@ -210,6 +215,12 @@ Set-Content "$appli\creer_compte.cmd" -Encoding ASCII -Value @(
 
 # ---------------------------------------------------------------------------- 7. Démarrage avec Windows
 Titre "7/8 Démarrage automatique avec Windows et pare-feu"
+# Chemins de plus de 260 caractères (fréquents dans les archives d'affaires) lisibles par Python.
+Set-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem" -Name LongPathsEnabled -Value 1 -Type DWord
+# Relance du script (mise à jour) : arrêter les anciens programmes, sinon ils gardent le port et l'ancien code.
+foreach ($t in @("SIE moteur d'archives", "SIE application")) { Stop-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue }
+Get-CimInstance Win32_Process -Filter "Name='python.exe'" | Where-Object { $_.CommandLine -match "rag_sie servir|uvicorn server:app" } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 $mdp = $cred.GetNetworkCredential().Password
 $toujours = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
 foreach ($t in @(@("SIE moteur d'archives", "$moteur\demarrer.cmd"), @("SIE application", "$appli\demarrer.cmd"))) {

@@ -972,3 +972,19 @@ def test_lecture_par_un_autre_programme(moteur):
     autre.fermer()
     r = moteur.recherche.chercher("pompe à chaleur géothermique zorglub", f(), mode="sens")
     assert r[0].affaire == "2026_affaire_ajoutee_valide"
+
+
+def test_affaires_rangees_par_annee(tmp_path):
+    """Partage rangé « 2023/23 041 Lycée…/… » : l'affaire est le 2e niveau, pas l'année."""
+    from rag_sie.metadonnees import affaire_de, metadonnees
+    assert affaire_de("2023/23 041 Lycée Monge/6 Dossier de réponse/Offre/memoire.pdf") == "23 041 Lycée Monge"
+    assert affaire_de("Affaires 2022/22 003 TJI/x.pdf") == "22 003 TJI"
+    assert affaire_de("22 003 TJI/6 Dossier/x.pdf") == "22 003 TJI"
+    assert affaire_de("2023/memoire.pdf") == "2023"          # fichier posé directement dans le dossier de l'année
+    d = tmp_path / "2024" / "Lycée Monge" / "Offre"
+    d.mkdir(parents=True)
+    (tmp_path / "2024" / "Lycée Monge" / "Rejet").mkdir()
+    f = d / "memoire_definitif.txt"
+    f.write_text("Mémoire technique", encoding="utf-8")
+    m = metadonnees(tmp_path, f, "Mémoire technique", "definitif")
+    assert (m.affaire, m.annee, m.resultat) == ("Lycée Monge", 2024, "perdu")
