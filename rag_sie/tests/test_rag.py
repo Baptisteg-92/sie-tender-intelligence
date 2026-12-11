@@ -387,6 +387,9 @@ def test_service(moteur, monkeypatch):
     doc_id = c.post("/search", headers=dir_entetes, json={"requete": "comptage énergétique décret tertiaire", "k": 1}).json()["resultats"][0]["document_id"]
     assert c.get(f"/documents/{doc_id}", headers=dir_entetes).status_code == 200
     assert c.get(f"/documents/{doc_id}", headers=entetes).status_code == 404
+    # groupes transmis tels que l'annuaire les donne (memberOf) ou accentués et encodés en %XX
+    dn = {**dir_entetes, "X-SIE-Groupes": "CN=Bureau d%27%C3%A9tudes,OU=G,DC=sie,DC=local;CN=Direction,OU=G,DC=sie,DC=local"}
+    assert c.get(f"/documents/{doc_id}", headers=dn).status_code == 200
     # synchronisation réservée aux profils autorisés
     assert c.post("/sync", headers=entetes).status_code == 403
     admin = {**entetes, "X-SIE-Groupes": "SIE\\BE;SIE\\Admin-RAG"}
@@ -397,6 +400,12 @@ def test_service(moteur, monkeypatch):
             break
         time.sleep(0.05)
     assert c.get("/sync/status", headers=admin).json()["compte_rendu"]["statut"] == "termine"
+    # groupe d'administration reconnu aussi sous sa forme annuaire (sans domaine dans la configuration)
+    assert c.post("/sync", headers={**entetes, "X-SIE-Groupes": "CN=Admin-RAG,OU=G,DC=sie,DC=local"}).status_code == 202
+    for _ in range(100):
+        if not c.get("/sync/status", headers=admin).json()["en_cours"]:
+            break
+        time.sleep(0.05)
     br = c.post("/draft", headers=entetes, json={"titre": "Continuité du SSI en site occupé", "exigences": ["résidents"]}).json()
     assert br["statut"] == "propose" and br["citations"][0]["verifiee"]
     assert c.get("/journal", headers=entetes).status_code == 403
@@ -937,3 +946,10 @@ def test_numerotation_des_titres_n_est_pas_un_nombre_invente():
     from rag_sie.texte import nombres_absents
     texte = "## 1. Méthode\n### 1.2 Maintien du service\n**2.3 Déchets**\n- 3.4. Suivi\nNous prévoyons 12.5 jours et 85 dB.\n1.5 fois plus"
     assert nombres_absents(texte, ["85 dB"]) == ["12.5", "1.5"]
+
+
+def test_nom_court_formats_annuaire():
+    from rag_sie.droits import Utilisateur, autorise
+    from rag_sie.droits import _nom_court
+    assert _nom_court("SIE\\BE") == _nom_court("CN=BE,OU=Groupes,DC=sie,DC=local") == _nom_court("be@sie.local") == "be"
+    assert autorise(Utilisateur("jdupont", ["CN=BE,OU=Groupes,DC=sie,DC=local"]), ["sie\\be", "be"])
