@@ -88,8 +88,9 @@ Environ 30 lignes, rien n'est appliqué chez eux pour l'instant :
 
 1. Copier `client_rag.py` à la racine de leur dépôt.
 2. `server.py`, route `/api/ia/{consultation}/rediger`.
-   **Option B (retenue)** : appeler `rag.rediger_section(titre=critere['libelle'], critere=critere['code'],
-   ponderation=critere.get('poids'), exigences=..., lot=lot, consigne=consignes, ...)` et renvoyer sa réponse à
+   **Option B (retenue)** : appeler `rag.rediger_section(titre=critere['libelle'], critere=<intitulé du critère de
+   notation, pas son code>, ponderation=critere.get('poids'), exigences=<ce que l'acheteur demande pour ce chapitre
+   seulement, pas toutes les vigilances du dossier>, lot=lot, consigne=consignes, ...)` et renvoyer sa réponse à
    l'écran Mémoire ; en cas d'`ErreurRAG`, garder leur rédaction actuelle.
    **Attention** : un brouillon prend 1 à 3 minutes. La route qui appelle `rediger_section` ou `controler_memoire`
    doit être déclarée avec `def` (FastAPI la fait alors tourner à part), pas avec `async def` : sinon toute

@@ -28,7 +28,7 @@ from pathlib import PureWindowsPath
 from typing import Optional
 from urllib.parse import unquote
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from .droits import Utilisateur, _nom_court, autorise
@@ -46,13 +46,13 @@ class RequeteSync(BaseModel):
 class RequeteRecherche(BaseModel):
     requete: str = Field(min_length=2, max_length=2000)
     k: int = Field(8, ge=1, le=50)
-    types: Optional[list[str]] = None
+    types: Optional[list[str]] = Field(None, max_length=20)
     valides_seulement: bool = True
     annee_min: Optional[int] = None
-    activites: Optional[list[str]] = None
+    activites: Optional[list[str]] = Field(None, max_length=20)
     type_ouvrage: Optional[str] = None
-    affaires: Optional[list[str]] = None
-    contexte: str = ""
+    affaires: Optional[list[str]] = Field(None, max_length=500)
+    contexte: str = Field("", max_length=4000)
     elargir: bool = False
     mode: str = Field("hybride", pattern="^(hybride|mots|sens)$")
 
@@ -64,13 +64,15 @@ class RequeteSimilaires(BaseModel):
 
 class RequeteBrouillon(BaseModel):
     titre: str = Field(min_length=2, max_length=300)
-    consigne: str = ""
-    critere: Optional[str] = None
+    consigne: str = Field("", max_length=4000)
+    critere: Optional[str] = Field(None, max_length=1000)
     ponderation: Optional[float] = None
-    exigences: list[str] = Field(default_factory=list)
-    objet_marche: str = ""
-    lot: Optional[str] = None
-    activites: list[str] = Field(default_factory=list)
+    # Ce que l'acheteur demande pour CE chapitre (pas toutes les vigilances du dossier) : chacune est traitée
+    # point par point, ou laissée « à compléter ».
+    exigences: list[str] = Field(default_factory=list, max_length=40)
+    objet_marche: str = Field("", max_length=4000)
+    lot: Optional[str] = Field(None, max_length=300)
+    activites: list[str] = Field(default_factory=list, max_length=20)
     type_ouvrage: Optional[str] = None
     requete: Optional[str] = None
     k: int = Field(8, ge=1, le=12)
@@ -207,7 +209,7 @@ def creer_app(moteur: Moteur | None = None, planifier: bool = True) -> FastAPI:
         return doc
 
     @app.get("/journal")
-    def journal(n: int = 100, u: Utilisateur = Depends(utilisateur)):
+    def journal(n: int = Query(100, ge=1, le=5000), u: Utilisateur = Depends(utilisateur)):
         if not u.admin:
             raise HTTPException(403, "Journal réservé aux profils autorisés.")
         return {"envois": moteur.journal.lire(n)}

@@ -126,8 +126,9 @@ class ClientRAG:
         """Option B : brouillon de section rédigé par notre moteur (recherche par exigence, chapitres d'origine,
         citations vérifiées). Réponse : texte, statut (propose | passages_seuls | erreur), passages, citations,
         a_completer, avertissements, controle. Sans IA configurée côté service : statut « passages_seuls »."""
-        corps = {'titre': titre[:300], 'consigne': consigne, 'critere': critere, 'ponderation': _nombre(ponderation),
-                 'exigences': exigences or [], 'objet_marche': objet_marche, 'lot': lot, 'activites': activites or [],
+        corps = {'titre': titre[:300], 'consigne': (consigne or '')[:4000], 'critere': (critere or '')[:1000] or None,
+                 'ponderation': _nombre(ponderation), 'exigences': [str(e)[:2000] for e in exigences or []][:40],
+                 'objet_marche': (objet_marche or '')[:4000], 'lot': (lot or '')[:300] or None, 'activites': (activites or [])[:20],
                  'controler': controler}
         return self._appel('POST', '/draft', identifiant, groupes, corps, delai=DELAI_IA)
 

@@ -173,18 +173,27 @@ def blocs(secs: list[Section], taille: int = 300, recouvrement: int = 40, minimu
 def lire_docx_titres(chemin: Path) -> list[tuple[int, str]]:
     """Lit un .docx en marquant les titres d'après leur style (« ## Titre » pour un titre de niveau 2).
 
+    Paragraphes et tableaux sont lus dans l'ordre du document : un cadre de réponse (CRT) est souvent un grand
+    tableau « question de l'acheteur | réponse de SIE » placé sous ses titres ; lu à la fin du fichier, il perdait
+    son chapitre. Une cellule fusionnée n'est lue qu'une fois.
     Word n'a pas de pages fiables : on compte une « page » toutes les 40 lignes, pour situer le passage.
     """
     import docx
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
 
     d = docx.Document(str(chemin))
     lignes: list[str] = []
-    for p in d.paragraphs:
+
+    def paragraphe(p) -> None:
         texte = p.text.strip()
         if not texte:
             lignes.append("")
-            continue
-        style = (p.style.name if p.style is not None else "") or ""
+            return
+        try:
+            style = (p.style.name if p.style is not None else "") or ""
+        except (KeyError, ValueError):   # style absent du fichier (document abîmé ou produit par un autre logiciel)
+            style = ""
         m = re.match(r"(?:heading|titre)\s*(\d)", style, re.I)
         if m:
             lignes.append("")
@@ -193,10 +202,27 @@ def lire_docx_titres(chemin: Path) -> list[tuple[int, str]]:
             lignes.append("# " + texte)
         else:
             lignes.append(texte)
-    for table in d.tables:
+
+    def tableau(t) -> None:
         lignes.append("")
-        for row in table.rows:
-            lignes.append(" | ".join(c.text.strip() for c in row.cells))
+        for row in t.rows:
+            vues, cellules = set(), []
+            for c in row.cells:
+                if id(c._tc) in vues:      # cellule fusionnée : python-docx la rend une fois par colonne couverte
+                    continue
+                vues.add(id(c._tc))
+                cellules.append(c.text.strip())
+            ligne = " | ".join(x for x in cellules if x)
+            if ligne:
+                lignes.append(ligne)
+        lignes.append("")
+
+    for el in d.element.body.iterchildren():
+        tag = el.tag.rsplit("}", 1)[-1]
+        if tag == "p":
+            paragraphe(Paragraph(el, d))
+        elif tag == "tbl":
+            tableau(Table(el, d))
     pages = []
     for i in range(0, max(len(lignes), 1), 40):
         pages.append((i // 40 + 1, nettoyer("\n".join(lignes[i:i + 40]))))

@@ -22,7 +22,7 @@ from collections import OrderedDict
 
 from .entrepot import BlocTrouve
 from .redacteurs import Redacteur
-from .texte import normaliser
+from .texte import empreinte_passage, normaliser
 
 MAX_CARACTERES = 1200
 NOTE_NEUTRE = 1.0   # passage non envoyé ou non noté : ni mis en avant, ni écarté
@@ -52,7 +52,7 @@ SCHEMA = {"type": "object", "additionalProperties": False, "required": ["notes"]
 
 
 def _empreinte(texte: str) -> str:
-    return normaliser(texte)[:240]
+    return empreinte_passage(texte)
 
 
 def _entete(b: BlocTrouve) -> str:

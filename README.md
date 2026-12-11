@@ -3,6 +3,12 @@
 Outil d'aide à la réponse aux appels d'offres pour SIE (projet commande entreprise, IMT Atlantique, 2026).
 Il couvre le parcours complet du cahier des charges, du dépôt du DCE au dossier prêt à relire.
 
+> **Version installée chez SIE.** L'interface utilisée par SIE est l'application du groupe 2 ; ce dépôt lui fournit
+> le moteur d'archives (`rag_sie/` : recherche dans les anciens mémoires, brouillons cités, contrôle du mémoire).
+> Installation sur le serveur : [`installation_serveur/NOTICE.md`](installation_serveur/NOTICE.md) (double-clic sur
+> `INSTALLER_SIE.bat`, installe les deux outils). Raccordement des deux : [`integration_groupe2/RACCORDEMENT.md`](integration_groupe2/RACCORDEMENT.md).
+> L'interface Streamlit décrite ci-dessous (`app.py`) sert de démonstration sur données fictives.
+
 | Étape | Fonction | Module |
 | --- | --- | --- |
 | Import du DCE, classement des pièces | | `sie_tender/ingestion.py` |

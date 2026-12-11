@@ -30,7 +30,7 @@ from types import SimpleNamespace
 from .entrepot import BlocTrouve, Filtre
 from .recherche import Contexte, Recherche
 from .redacteurs import Passage, Redacteur
-from .texte import nombres_absents, normaliser
+from .texte import empreinte_passage, nombres_absents, normaliser
 
 MAX_PASSAGES = 8             # pour une seule recherche
 MAX_REQUETES = 6             # la section entière, puis une recherche par élément demandé par l'acheteur
@@ -151,7 +151,7 @@ def sous_themes(d: DemandeSection, redacteur, journal=None, utilisateur: str = "
 
 
 def _empreinte(texte: str) -> str:
-    return normaliser(texte)[:240]
+    return empreinte_passage(texte)
 
 
 def _reunir(listes: list[list[BlocTrouve]]) -> list[BlocTrouve]:

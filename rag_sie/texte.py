@@ -15,6 +15,13 @@ def normaliser(texte: str) -> str:
     return re.sub(r"\s+", " ", texte).strip()
 
 
+def empreinte_passage(texte: str) -> str:
+    """Clé des paragraphes recopiés d'un mémoire à l'autre : début ET fin du texte. Le début seul confondait deux
+    passages qui commencent par la même phrase type (« SIE est une entreprise d'électricité… ») puis divergent."""
+    n = normaliser(texte)
+    return n[:240] + "|" + n[-120:] if len(n) > 360 else n
+
+
 def nettoyer(texte: str) -> str:
     texte = texte.replace(" ", " ").replace("’", "'")
     texte = re.sub(r"-\n(\w)", r"\1", texte)  # césures en fin de ligne
@@ -33,7 +40,7 @@ def jetons(texte: str) -> list[str]:
     for m in re.findall(r"[a-z0-9]+", normaliser(texte)):
         if m in MOTS_VIDES or len(m) < 2:
             continue
-        for suf in ("ements", "ement", "ations", "ation", "ites", "ite", "eurs", "eur", "es", "s"):
+        for suf in ("ements", "ement", "ations", "ation", "ites", "ite", "eurs", "eur", "es", "s", "e"):
             if len(m) > len(suf) + 3 and m.endswith(suf):
                 m = m[: -len(suf)]
                 break

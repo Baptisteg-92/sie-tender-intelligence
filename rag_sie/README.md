@@ -86,6 +86,9 @@ Serveur annoncé par SIE : Lenovo ThinkSystem ST250 V2, Xeon E-2378 (8 cœurs), 
 2025, 2 × 2,4 To SAS + NAS Synology 2 × 6 To, pas de carte graphique. C'est suffisant : bge-m3 tourne
 sur le processeur (quelques Go de mémoire), et la rédaction se fait chez OpenAI.
 
+**Pour l'installation chez SIE, utiliser `installation_serveur/INSTALLER_SIE.bat`** (moteur + application du
+groupe 2, voir `installation_serveur/NOTICE.md`). L'ancien script ci-dessous n'installe que le moteur.
+
 Le script `windows/installer.ps1` fait les étapes 1, 2, 6 et 7 ci-dessous (dossiers, environnement
 Python, tâches planifiées, droits sur le fichier de configuration). Il n'a pas encore été exécuté sur
 le serveur : à dérouler la première fois avec le prestataire informatique de SIE.

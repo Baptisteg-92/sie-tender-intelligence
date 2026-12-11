@@ -635,7 +635,9 @@ def test_tri_ia_remonte_les_passages_notes_et_respecte_les_garde_fous(moteur):
     requete, filtre = "tableau général basse tension projecteurs LED prix", Filtre(utilisateur=BE, types=["memoire", "prix"])
     base = sans.chercher(requete, filtre, k=8)
     assert len({b.affaire for b in base}) >= 2
-    cible = base[-1].affaire                                  # l'affaire la moins bien classée sans tri
+    # l'affaire la moins bien classée sans tri, parmi les passages propres à une affaire (un paragraphe recopié
+    # est montré à l'IA sous le nom d'une seule des affaires qui le contiennent)
+    cible = [b for b in base if b.envoyable and not b.aussi_dans][-1].affaire
     faux = FauxTrieur(mot=f"Affaire : {cible}")
     avec = Recherche(moteur.entrepot, moteur.encodeur, ReclasseurIA(faux, moteur.journal))
     res = avec.chercher(requete, filtre, k=8)
@@ -988,3 +990,31 @@ def test_affaires_rangees_par_annee(tmp_path):
     f.write_text("Mémoire technique", encoding="utf-8")
     m = metadonnees(tmp_path, f, "Mémoire technique", "definitif")
     assert (m.affaire, m.annee, m.resultat) == ("Lycée Monge", 2024, "perdu")
+
+
+def test_docx_cadre_de_reponse_en_tableau(tmp_path):
+    """CRT : tableau sous son titre, lu à sa place ; cellule fusionnée lue une seule fois."""
+    import docx
+    d = docx.Document()
+    d.add_heading("1 Organisation du chantier", level=1)
+    d.add_paragraph("Introduction du chapitre.")
+    t = d.add_table(rows=2, cols=3)
+    t.cell(0, 0).merge(t.cell(0, 2)).text = "Question de l'acheteur : phasage en site occupé"
+    t.cell(1, 0).text = "Réponse"
+    t.cell(1, 1).text = "Nous travaillons de nuit dans les zones de soins."
+    d.add_heading("2 Environnement", level=1)
+    d.add_paragraph("Tri des déchets à la source.")
+    f = tmp_path / "crt.docx"
+    d.save(f)
+    texte = "\n".join(t for _, t in lire_docx_titres(f))
+    assert texte.index("# 1 Organisation") < texte.index("travaillons de nuit") < texte.index("# 2 Environnement")
+    assert texte.count("phasage en site occupé") == 1
+    secs = sections(lire_docx_titres(f))
+    assert any("travaillons de nuit" in s.texte and s.titres == ["1 Organisation du chantier"] for s in secs)
+
+
+def test_singulier_et_pluriel_meme_racine():
+    """« câble » doit retrouver « câbles » (la recherche par les mots complète la racine, pas l'inverse)."""
+    from rag_sie.texte import jetons
+    for a, b in [("câble", "câbles"), ("incendie", "incendies"), ("électrique", "électriques"), ("poste", "postes")]:
+        assert jetons(a) == jetons(b), (a, b)
