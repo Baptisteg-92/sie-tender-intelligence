@@ -81,13 +81,32 @@ def _detecter(motifs: dict[str, str], texte: str, seuil: int) -> list[str]:
     return [k for k, c in sorted(comptes.items(), key=lambda x: -x[1]) if c >= seuil]
 
 
+_DOSSIER_ANNEE = re.compile(r"^(?:affaires?|annees?|archives?|ao)?[\s_-]*((?:19|20)\d\d)$")
+
+
+def parties_affaire(parts: tuple[str, ...] | list[str]) -> int:
+    """Nombre de niveaux de dossiers qui désignent l'affaire : 1 (« 22 003 TJI NANTERRE/… »), ou 2 quand les affaires
+    sont rangées par année (« 2022/22 003 TJI NANTERRE/… », « Affaires 2022/… »). Sans cela, toute une année
+    passerait pour une seule affaire (au plus 2 passages par affaire dans les résultats)."""
+    if len(parts) > 2 and _DOSSIER_ANNEE.match(normaliser(parts[0]).strip()):
+        return 2
+    return 1
+
+
+def affaire_de(rel: str) -> str:
+    parts = rel.split("/")
+    return parts[parties_affaire(parts) - 1] if len(parts) > 1 else "(racine)"
+
+
 def metadonnees(racine: Path, chemin: Path, texte: str, motif_valides: str) -> Meta:
     rel = chemin.relative_to(racine)
-    affaire = rel.parts[0] if len(rel.parts) > 1 else "(racine)"
+    n_aff = parties_affaire(rel.parts)
+    affaire = rel.parts[n_aff - 1] if len(rel.parts) > 1 else "(racine)"
+    dossier_affaire = racine.joinpath(*rel.parts[:n_aff])
     fiche: dict = {}
-    if len(rel.parts) > 1 and (racine / affaire / "affaire.json").exists():
+    if len(rel.parts) > 1 and (dossier_affaire / "affaire.json").exists():
         try:
-            fiche = json.loads((racine / affaire / "affaire.json").read_text(encoding="utf-8"))
+            fiche = json.loads((dossier_affaire / "affaire.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             fiche = {}
     m = Meta(affaire=affaire, titre=chemin.stem.replace("_", " "))
@@ -97,6 +116,8 @@ def metadonnees(racine: Path, chemin: Path, texte: str, motif_valides: str) -> M
         # Archives SIE : « 22 003 TJI NANTERRE » = affaire n°003 de 2022
         b = None if a else re.match(r"\s*(\d{2})[\s_-]+\d{2,4}\b", affaire)
         annee = int(a.group(1)) if a else (2000 + int(b.group(1)) if b else None)
+        if annee is None and n_aff == 2:   # année donnée seulement par le dossier de rangement
+            annee = int(_DOSSIER_ANNEE.match(normaliser(rel.parts[0]).strip()).group(1))
     m.annee = int(annee) if annee else None
     m.type_doc = type_document(chemin.name, texte, "/" + "/".join(rel.parts))
     n = normaliser(texte[:30000])
@@ -107,7 +128,7 @@ def metadonnees(racine: Path, chemin: Path, texte: str, motif_valides: str) -> M
     m.resultat = fiche.get("resultat")
     if not m.resultat and len(rel.parts) > 1:
         # Un dossier « Rejet » (lettre de rejet de l'acheteur) dans l'affaire : offre non retenue.
-        if any(re.match(r"rejet|non retenu", normaliser(d.name)) for d in (racine / affaire).iterdir() if d.is_dir()):
+        if any(re.match(r"rejet|non retenu", normaliser(d.name)) for d in dossier_affaire.iterdir() if d.is_dir()):
             m.resultat = "perdu"
     if m.type_doc == "memoire":
         if "valide" in fiche:

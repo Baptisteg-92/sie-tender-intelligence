@@ -252,7 +252,9 @@ class OpenAIRedacteur:
         self.effort = os.getenv("SIE_LLM_EFFORT", "medium")
         if client is None:
             from openai import OpenAI
-            client = OpenAI(base_url=url or os.getenv("SIE_OPENAI_URL") or None, timeout=600, max_retries=2)
+            # 5 min au plus par appel, une seule nouvelle tentative : au-delà, l'application aurait déjà abandonné
+            # (10 min) alors que le serveur continuerait d'attendre et de payer.
+            client = OpenAI(base_url=url or os.getenv("SIE_OPENAI_URL") or None, timeout=300, max_retries=1)
         self.client = client
         self.nom = f"openai:{self.modele}"
 

@@ -192,6 +192,14 @@ def convertir_ancien_format(chemin: Path, dossier: Path) -> Path | None:
     return sortie if sortie.exists() else None
 
 
+def _texte_brut(octets: bytes) -> str:
+    """Fichier texte en UTF-8, sinon en Windows-1252 (anciens fichiers .txt enregistrés par le Bloc-notes)."""
+    try:
+        return octets.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return octets.decode("cp1252", errors="replace")
+
+
 def lire(chemin: Path) -> Lu:
     chemin = chemin_long(chemin)
     ext = chemin.suffix.lower()
@@ -202,7 +210,7 @@ def lire(chemin: Path) -> Lu:
     if ext in (".xlsx", ".xlsm"):
         return _xlsx(chemin)
     if ext in (".txt", ".md"):
-        return Lu([(1, nettoyer(chemin.read_text(encoding="utf-8", errors="replace")))])
+        return Lu([(1, nettoyer(_texte_brut(chemin.read_bytes())))])
     if ext == ".xls":
         direct = _xls(chemin)
         if direct is not None:

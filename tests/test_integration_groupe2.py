@@ -68,3 +68,8 @@ def test_groupes_accentues_et_format_annuaire(client):
     # memberOf renvoie des noms distingués, parfois accentués : ni plantage côté client, ni passages perdus
     groupes = ["CN=Bureau d'études,OU=Groupes,DC=sie,DC=local", "CN=BE,OU=Groupes,DC=sie,DC=local"]
     assert client.chercher("colonnes montantes Enedis", "jérôme.dupont", groupes, k=3)
+
+
+def test_ponderation_saisie_en_texte():
+    assert client_rag._nombre("40 %") == 40.0 and client_rag._nombre("12,5 pts") == 12.5
+    assert client_rag._nombre(30) == 30.0 and client_rag._nombre("") is None and client_rag._nombre(None) is None
