@@ -26,11 +26,12 @@ import time
 from datetime import datetime, timedelta
 from pathlib import PureWindowsPath
 from typing import Optional
+from urllib.parse import unquote
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
-from .droits import Utilisateur, autorise
+from .droits import Utilisateur, _nom_court, autorise
 from .entrepot import Filtre
 from .moteur import VERSION, Moteur
 from .redacteurs import ErreurAutorisation, externe_autorise
@@ -105,10 +106,11 @@ def creer_app(moteur: Moteur | None = None, planifier: bool = True) -> FastAPI:
             raise HTTPException(503, "Service non configuré : définir SIE_RAG_JETON (ou SIE_RAG_DEMO=1 pour une démonstration).")
         if not x_sie_utilisateur:
             raise HTTPException(401, "Utilisateur non transmis (en-tête X-SIE-Utilisateur).")
-        groupes = [g.strip() for g in x_sie_groupes.split(";") if g.strip()]
-        admins = {g.lower() for g in cfg.groupes_admin}
-        est_admin = bool(admins & {g.lower() for g in groupes}) or (demo and not admins)
-        return Utilisateur(x_sie_utilisateur, groupes, admin=est_admin)
+        # En-têtes HTTP limités à l'ASCII : un groupe accentué (« Bureau d'études ») arrive encodé en %XX.
+        groupes = [unquote(g).strip() for g in x_sie_groupes.split(";") if g.strip()]
+        admins = {_nom_court(g) for g in cfg.groupes_admin}
+        est_admin = bool(admins & {_nom_court(g) for g in groupes}) or (demo and not admins)
+        return Utilisateur(unquote(x_sie_utilisateur), groupes, admin=est_admin)
 
     def lancer_synchro(forcer=False, massives=False) -> bool:
         if moteur.etat_synchro.verrou_actif():

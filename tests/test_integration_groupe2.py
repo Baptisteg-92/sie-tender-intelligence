@@ -62,3 +62,9 @@ def test_droits_et_erreurs(client):
 def test_sans_configuration(monkeypatch):
     monkeypatch.delenv("SIE_RAG_URL", raising=False)
     assert client_rag.ClientRAG.depuis_environnement() is None
+
+
+def test_groupes_accentues_et_format_annuaire(client):
+    # memberOf renvoie des noms distingués, parfois accentués : ni plantage côté client, ni passages perdus
+    groupes = ["CN=Bureau d'études,OU=Groupes,DC=sie,DC=local", "CN=BE,OU=Groupes,DC=sie,DC=local"]
+    assert client.chercher("colonnes montantes Enedis", "jérôme.dupont", groupes, k=3)

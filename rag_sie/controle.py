@@ -137,7 +137,7 @@ def controler(memoire: str, points: list[Point], redacteur: Redacteur, journal=N
                       for i, p in enumerate(points, 1))
     contenu = (f"Objet du marché : {objet_marche}\n\n" if objet_marche else "") + \
         f"Points que l'acheteur va regarder :\n{liste}\n\n=== MÉMOIRE À CONTRÔLER ===\n{memoire}"
-    rep = redacteur.structurer(CONSIGNE, contenu, SCHEMA, max_tokens=12000, effort=effort)
+    rep = redacteur.structurer(CONSIGNE, contenu, SCHEMA, max_tokens=20000, effort=effort)  # marge pour le raisonnement (OpenAI)
     ctl.cout_usd = rep.cout_usd
     if journal is not None:
         journal.ecrire(utilisateur=utilisateur, usage="contrôle du mémoire", moteur=redacteur.nom, externe=redacteur.externe,
