@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
@@ -98,7 +99,14 @@ class EtatSynchro:
         etat.pop("en_cours", None)
         tmp = self.fichier.with_suffix(".tmp")
         tmp.write_text(json.dumps(etat, ensure_ascii=False, default=str), encoding="utf-8")
-        os.replace(tmp, self.fichier)
+        # Sous Windows, le remplacement échoue si le service lit le fichier au même instant (suivi de la synchro
+        # affiché dans l'application) : on réessaie, puis on renonce à cette mise à jour plutôt que d'arrêter la synchro.
+        for essai in range(20):
+            try:
+                os.replace(tmp, self.fichier)
+                return
+            except PermissionError:
+                time.sleep(0.05 * (essai + 1))
 
     # Verrou : fichier créé en exclusif, rafraîchi pendant le travail ; périmé après 30 min sans signe de vie.
     def verrou_actif(self) -> bool:
@@ -234,6 +242,15 @@ class Indexeur:
             return cr
         t0 = time.time()
         getattr(self.droits, "vider_cache", lambda: None)()
+        # Signe de vie du verrou toutes les minutes, même pendant l'OCR d'un long scan : sinon, au-delà de 30 min sur
+        # un seul fichier, le verrou paraît périmé et une deuxième synchronisation peut démarrer en parallèle.
+        fini = threading.Event()
+
+        def battre():
+            while not fini.wait(60):
+                self.etat.battre()
+
+        threading.Thread(target=battre, daemon=True).start()
         try:
             if not str(racine) or not racine.is_dir():
                 raise FileNotFoundError(f"Dossier des archives introuvable ou inaccessible : {racine}")
@@ -281,9 +298,12 @@ class Indexeur:
             if cr.statut in ("termine", "partiel"):
                 valeurs["dernier_succes"] = cr.fin
                 valeurs["nb_fichiers"] = cr.vus
-            self.etat.ecrire(**valeurs)
-            self.etat.journaliser(cr)
-            self.etat.rendre()
+            fini.set()
+            try:
+                self.etat.ecrire(**valeurs)
+                self.etat.journaliser(cr)
+            finally:
+                self.etat.rendre()
         return cr
 
     @staticmethod

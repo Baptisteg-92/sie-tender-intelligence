@@ -32,7 +32,14 @@ _IGNORES = {"system", "systeme", "système", "creator owner", "createur propriet
 
 
 def _nom_court(compte: str) -> str:
-    return compte.split("\\")[-1].strip().lower()
+    """« SIE\\BE » -> « be » ; « BE@sie.local » -> « be » ; nom distingué de l'annuaire
+    (« CN=BE,OU=Groupes,DC=sie,DC=local », valeur de memberOf) -> « be »."""
+    c = compte.strip()
+    if c[:3].lower() == "cn=":
+        c = c[3:].split(",")[0]
+    elif "@" in c and "\\" not in c:
+        c = c.split("@")[0]
+    return c.split("\\")[-1].strip().lower()
 
 
 def normaliser_comptes(comptes: list[str]) -> list[str]:

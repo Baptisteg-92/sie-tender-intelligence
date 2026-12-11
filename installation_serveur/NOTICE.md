@@ -47,5 +47,9 @@ Le script peut être relancé sans risque : il garde les réglages et ne supprim
   vérifie seulement qu'il ne contient pas d'erreur d'écriture, sans rien installer.
 - Le branchement de l'application sur notre rédaction reste à faire par le groupe 2 (voir
   `integration_groupe2/RACCORDEMENT.md`). En attendant, l'application rédige avec sa propre IA et la même clé.
+- Droits sur les archives : avec les comptes Windows, chacun ne voit que les archives qu'il peut ouvrir sur le
+  Synology. Avec des comptes créés dans l'outil, tout utilisateur de l'outil voit toutes les archives indexées
+  (`SIE_RAG_DROITS=ouverts`). Avant d'ouvrir l'outil à tous, vérifier sur deux ou trois comptes que les droits
+  relevés sur le Synology correspondent bien aux groupes Windows de SIE.
 - L'index est dans un fichier local (SQLite). Si la recherche devient lente sur l'ensemble des archives,
   passer à PostgreSQL (réglage `SIE_RAG_BASE`).

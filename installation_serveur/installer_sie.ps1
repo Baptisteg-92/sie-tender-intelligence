@@ -35,6 +35,10 @@ function Ecrire-Si-Absent($chemin, $lignes) {
 function Restreindre($chemin, $compte) {
     icacls $chemin /inheritance:r /grant:r "*S-1-5-32-544:(F)" "*S-1-5-18:(F)" "${compte}:(R)" | Out-Null
 }
+function Verifier($etape) {
+    # Une commande externe (pip, python) qui échoue n'arrête pas PowerShell : on le fait ici, avec un message clair.
+    if ($LASTEXITCODE -ne 0) { throw "Échec : $etape (code $LASTEXITCODE). Vérifier l'accès internet du serveur puis relancer." }
+}
 function Trouver-Python {
     foreach ($v in @("3.12", "3.11")) {
         try { $p = & py "-$v" -c "import sys; print(sys.executable)" 2>$null; if ($LASTEXITCODE -eq 0 -and $p) { return $p.Trim() } } catch {}
@@ -123,9 +127,16 @@ Copy-Item -Recurse -Force (Join-Path $depot "rag_sie") "$moteur\code"
 if (-not (Test-Path "$moteur\.venv\Scripts\python.exe")) { & $python -m venv "$moteur\.venv" }
 $pyM = "$moteur\.venv\Scripts\python.exe"
 & $pyM -m pip install --upgrade pip --quiet
-& $pyM -m pip install -r "$moteur\code\rag_sie\requirements.txt" --quiet
-& $pyM -m pip install --index-url https://download.pytorch.org/whl/cpu torch --quiet
-& $pyM -m pip install "sentence-transformers>=3.0" pywin32 --quiet
+& $pyM -m pip install -r "$moteur\code\rag_sie\requirements.txt" --quiet; Verifier "installation des bibliothèques du moteur"
+& $pyM -m pip install --index-url https://download.pytorch.org/whl/cpu torch --quiet; Verifier "installation de PyTorch"
+& $pyM -m pip install "sentence-transformers>=3.0" pywin32 --quiet; Verifier "installation de sentence-transformers"
+# Modèle de recherche (bge-m3, environ 2 Go) copié une fois dans le dossier du moteur : le service le lit ensuite
+# sur le disque, sans dépendre du profil du compte de service ni d'internet.
+if (-not (Test-Path "$moteur\modeles\bge-m3")) {
+    Write-Host "   téléchargement du modèle de recherche (plusieurs minutes)"
+    Push-Location "$moteur\code"; & $pyM -m rag_sie.modeles "$moteur\modeles"; $code = $LASTEXITCODE; Pop-Location
+    $LASTEXITCODE = $code; Verifier "téléchargement du modèle de recherche"
+}
 $jeton = Jeton
 $nouveau = Ecrire-Si-Absent $confMoteur @(
     "# Réglages du moteur d'archives (la clé OpenAI est dans $fichierCle)",
@@ -133,7 +144,10 @@ $nouveau = Ecrire-Si-Absent $confMoteur @(
     "SIE_RAG_DONNEES=$moteur\donnees",
     "SIE_RAG_MODELES=$moteur\modeles",
     "SIE_RAG_ENCODEUR=bge-m3",
-    "SIE_RAG_DROITS=auto",
+    # Droits Windows des fichiers d'archives appliqués à chaque utilisateur : seulement avec les comptes Windows.
+    # Avec des comptes créés dans l'outil, l'application ne connaît aucun groupe Windows : le filtre cacherait
+    # presque toutes les archives. Tous les utilisateurs de l'outil voient alors toutes les archives indexées.
+    "SIE_RAG_DROITS=$(if ($ldap) { 'auto' } else { 'ouverts' })",
     "SIE_RAG_ANNEES=2022-2026",
     "SIE_RAG_JETON=$jeton",
     "SIE_RAG_GROUPES_ADMIN=$(if ($ldap) { $gAdmin } else { '' })",
@@ -161,7 +175,7 @@ if (-not (Test-Path "$codeAppli\server.py")) {
 if (-not (Test-Path "$appli\.venv\Scripts\python.exe")) { & $python -m venv "$appli\.venv" }
 $pyA = "$appli\.venv\Scripts\python.exe"
 & $pyA -m pip install --upgrade pip --quiet
-& $pyA -m pip install -r "$codeAppli\requirements.txt" "ldap3>=2.9,<3" --quiet
+& $pyA -m pip install -r "$codeAppli\requirements.txt" "ldap3>=2.9,<3" --quiet; Verifier "installation des bibliothèques de l'application"
 $lignesAppli = @(
     "# Réglages de l'application (la clé OpenAI est dans $fichierCle)",
     "SIE_DATA_DIR=$appli\donnees",

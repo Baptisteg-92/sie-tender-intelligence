@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
@@ -209,16 +210,23 @@ class Journal:
         self.fichier = Path(dossier) / "journal_envois.jsonl"
         self.fichier.parent.mkdir(parents=True, exist_ok=True)
 
+    _verrou = threading.Lock()   # le service traite plusieurs demandes à la fois
+
     def ecrire(self, **ligne) -> None:
         ligne = {"horodatage": datetime.now().isoformat(timespec="seconds"), **ligne}
-        with self.fichier.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(ligne, ensure_ascii=False) + "\n")
+        with self._verrou, self.fichier.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(ligne, ensure_ascii=False, default=str) + "\n")
 
     def lire(self, n: int = 100) -> list[dict]:
         if not self.fichier.exists():
             return []
-        lignes = self.fichier.read_text(encoding="utf-8").splitlines()[-n:]
-        return [json.loads(x) for x in lignes if x.strip()]
+        out = []
+        for x in self.fichier.read_text(encoding="utf-8", errors="replace").splitlines()[-n:]:
+            try:
+                out.append(json.loads(x))
+            except ValueError:   # ligne abîmée (arrêt brutal du serveur) : ignorée
+                continue
+        return out
 
 
 def verifier(citations, passages: list[Passage], blocs: list[BlocTrouve]) -> list[CitationVerifiee]:

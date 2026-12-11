@@ -18,10 +18,14 @@ transmettre l'identifiant Windows de l'utilisateur connecté et ses groupes de l
 from __future__ import annotations
 
 import os
+from urllib.parse import quote
 
 import httpx
 
 DELAI = 30.0
+# Brouillon d'une section (recherches, tri, rédaction, relecture) ou contrôle d'un mémoire entier : souvent 1 à 3 min
+# avec un modèle qui raisonne. Avec 30 s, l'application afficherait « moteur injoignable » alors que le travail se fait.
+DELAI_IA = 300.0
 
 
 class ErreurRAG(RuntimeError):
@@ -41,14 +45,19 @@ class ClientRAG:
 
     # ------------------------------------------------------------------ appels bas niveau
     def _entetes(self, identifiant: str, groupes: list[str] | None) -> dict:
-        e = {'X-SIE-Utilisateur': identifiant or 'inconnu', 'X-SIE-Groupes': ';'.join(groupes or [])}
+        # En-têtes HTTP en ASCII seulement : un nom accentué (« Bureau d'études ») est encodé en %XX, le service le décode.
+        e = {'X-SIE-Utilisateur': quote(identifiant or 'inconnu', safe='\\@.-_ '),
+             'X-SIE-Groupes': ';'.join(quote(g, safe='\\@.-_ =,') for g in groupes or [])}
         if self.jeton:
             e['Authorization'] = f'Bearer {self.jeton}'
         return e
 
-    def _appel(self, methode: str, chemin: str, identifiant: str, groupes, json=None) -> dict:
+    def _appel(self, methode: str, chemin: str, identifiant: str, groupes, json=None, delai: float | None = None) -> dict:
         try:
-            r = self._client.request(methode, chemin, headers=self._entetes(identifiant, groupes), json=json)
+            r = self._client.request(methode, chemin, headers=self._entetes(identifiant, groupes), json=json,
+                                     **({'timeout': delai} if delai else {}))
+        except httpx.TimeoutException as exc:
+            raise ErreurRAG("Le moteur d'archives n'a pas répondu à temps : réessayer, ou réduire la demande.") from exc
         except httpx.HTTPError as exc:
             raise ErreurRAG(f"Moteur d'archives injoignable ({exc.__class__.__name__}).") from exc
         if r.status_code >= 400:
@@ -111,10 +120,10 @@ class ClientRAG:
         corps = {'titre': titre[:300], 'consigne': consigne, 'critere': critere, 'ponderation': ponderation,
                  'exigences': exigences or [], 'objet_marche': objet_marche, 'lot': lot, 'activites': activites or [],
                  'controler': controler}
-        return self._appel('POST', '/draft', identifiant, groupes, corps)
+        return self._appel('POST', '/draft', identifiant, groupes, corps, delai=DELAI_IA)
 
     def controler_memoire(self, memoire: str, points: list[dict], identifiant: str, groupes: list[str] | None = None,
                           objet_marche: str = '') -> dict:
         """Contrôle d'un mémoire complet face aux critères (points : {'texte', 'nature', 'poids', 'ref'})."""
         return self._appel('POST', '/control', identifiant, groupes,
-                           {'memoire': memoire, 'points': points, 'objet_marche': objet_marche})
+                           {'memoire': memoire, 'points': points, 'objet_marche': objet_marche}, delai=DELAI_IA)
